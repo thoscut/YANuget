@@ -41,27 +41,36 @@ pub fn settings_page(urls: &UrlBuilder, config: &Config, feed: &crate::web::Feed
     server.push_str(&kv("Feed", &feed.name));
     server.push_str(&kv("Push / delete auth", auth));
     server.push_str(&kv("Download auth", read_auth));
-    server.push_str(&kv(
-        "Pending versions",
-        if feed.preview_auth.is_enabled() {
-            "Downloadable with the preview key"
-        } else {
-            "Withheld until approved"
-        },
-    ));
     server.push_str(&kv("Max package size", &max_size));
     server.push_str(&kv(
         "Overwrite existing version",
         feed.allow_overwrite.label(),
     ));
     server.push_str(&kv("Delete behaviour", delete_mode));
-    server.push_str(&kv("Approval required", yes_no(feed.requires_approval)));
+    // One line, so that "withheld until approved" never stands next to
+    // "approval required: no".
+    server.push_str(&kv(
+        "Approval",
+        match (feed.requires_approval, feed.preview_auth.is_enabled()) {
+            (false, _) => "Not required",
+            (true, false) => "Required; pending versions are withheld until approved",
+            (true, true) => "Required; pending versions download only with the preview key",
+        },
+    ));
     if let Some(target) = &feed.promotes_to {
         server.push_str(&kv("Promotes to", target));
     }
     server.push_str(&kv("Symbol server", on_off(config.enable_symbol_server)));
     server.push_str(&kv("Web gallery", on_off(config.enable_web_ui)));
-    server.push_str(&kv("Preferred client", &config.primary_client));
+    server.push_str(&kv(
+        "Preferred client",
+        match config.primary_client.as_str() {
+            "choco" => "Chocolatey",
+            "dotnet" => "dotnet CLI",
+            "nuget" => "nuget.exe",
+            other => other,
+        },
+    ));
     server.push_str("</div>");
 
     // Upstream mirroring + license policy (per feed).

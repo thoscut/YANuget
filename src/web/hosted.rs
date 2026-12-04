@@ -301,7 +301,7 @@ impl ApprovalGuard {
     /// an admin key here is held to `rate_limit.max_failed_auth` like
     /// guessing it at `/admin`, one key per failure however many headers
     /// carry them. Any other error is passed on as it is.
-    fn refusal(&self, error: Error) -> Result<Response> {
+    pub(crate) fn refusal(&self, error: Error) -> Result<Response> {
         match error {
             Error::Forbidden(_) if self.guesses > 0 => {
                 let mut response = error.into_response();

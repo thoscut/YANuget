@@ -18,11 +18,18 @@ use yanuget::web::{self, AppState, FeedMeta};
 
 /// Command-line options.
 #[derive(Debug, Parser)]
-#[command(name = "yanuget", version, about = "A fast, streaming NuGet v3 server")]
+#[command(
+    name = "yanuget",
+    version,
+    about = "A fast, streaming NuGet v3 server",
+    long_about = "A fast, streaming NuGet v3 server.\n\n\
+                  Run without a command to start the server; the commands below \
+                  maintain it. `yanuget config check` tests a configuration first."
+)]
 struct Cli {
     /// Path to a TOML configuration file. Environment variables (`YANUGET_*`)
     /// override its values.
-    #[arg(short, long, env = "YANUGET_CONFIG")]
+    #[arg(short, long, global = true, env = "YANUGET_CONFIG")]
     config: Option<String>,
 
     #[command(subcommand)]
@@ -321,14 +328,27 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
             let interval = feed.retention.interval_hours;
             let feed_name = feed.name.clone();
             let mut shutdown = shutdown_rx.clone();
-            tracing::info!(feed = %feed_name, interval_hours = interval, "retention sweep enabled");
+            // The first sweep waits a while rather than running at startup:
+            // whoever just turned retention on gets time to look at
+            // /admin/retention, or to stop the server, before anything goes.
+            let first_in =
+                Duration::from_secs(interval.saturating_mul(3600)).min(RETENTION_FIRST_SWEEP_DELAY);
+            tracing::info!(
+                feed = %feed_name,
+                interval_hours = interval,
+                "retention sweep enabled; the first runs in {} minutes, and \
+                 {}/admin/retention shows what it would delete",
+                first_in.as_secs() / 60,
+                feed.prefix
+            );
             background.push(tokio::spawn(async move {
                 // `interval_hours` comes from configuration as a `u64`; the
                 // multiplication into seconds would overflow (a panic in debug,
                 // a wrap to a tiny period in release — a sweep every few
                 // seconds). Saturating keeps an absurd value meaning "never".
                 let period = Duration::from_secs(interval.saturating_mul(3600));
-                let mut tick = tokio::time::interval(period);
+                let mut tick =
+                    tokio::time::interval_at(tokio::time::Instant::now() + first_in, period);
                 tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                 loop {
                     tokio::select! {
@@ -463,6 +483,10 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
 
 use yanuget::config_check::MIN_KEY_CHARS;
 
+/// How long after startup the first scheduled retention sweep runs (or one
+/// interval, when that is shorter).
+const RETENTION_FIRST_SWEEP_DELAY: Duration = Duration::from_secs(15 * 60);
+
 /// Warn about each short key a feed accepts, naming its role but never the key.
 ///
 /// The rate limiter bounds guessing, it does not prevent it: at the default
@@ -470,20 +494,13 @@ use yanuget::config_check::MIN_KEY_CHARS;
 /// guesses a day. A key of 32 random characters makes that irrelevant; a
 /// memorable word does not.
 fn warn_short_keys(feed: &yanuget::config::ResolvedFeed) {
-    let short = |k: &str| k.chars().count() < MIN_KEY_CHARS;
-    let roles = [
-        ("push", feed.api_keys.iter().any(|k| short(k))),
-        ("read", feed.read_api_key.as_deref().is_some_and(short)),
-        ("admin", feed.admin_api_key.as_deref().is_some_and(short)),
-    ];
-    for (role, is_short) in roles {
-        if is_short {
-            tracing::warn!(
-                feed = %feed.name,
-                role,
-                "a {role} key is shorter than {MIN_KEY_CHARS} characters; use a long random one"
-            );
-        }
+    for role in yanuget::config_check::short_key_roles(feed) {
+        let key = yanuget::config_check::with_article(role);
+        tracing::warn!(
+            feed = %feed.name,
+            role,
+            "{key} key is shorter than {MIN_KEY_CHARS} characters; use a long random one"
+        );
     }
 }
 

@@ -130,14 +130,14 @@ pub fn admin_dashboard_page(
             if p.pending > 0 {
                 let _ = write!(
                     badges,
-                    " <span class=\"badge pre\">{} pending</span>",
+                    " <span class=\"badge pend\">{} pending</span>",
                     group_digits(p.pending)
                 );
             }
             if p.flagged > 0 {
                 let _ = write!(
                     badges,
-                    " <span class=\"badge\" title=\"policy\">{} flagged</span>",
+                    " <span class=\"badge flag\" title=\"policy\">{} flagged</span>",
                     group_digits(p.flagged)
                 );
             }
@@ -447,7 +447,7 @@ pub fn admin_package_page(
         let v = p.normalized_version();
         let dv = escape_html(&v);
         let mut status = if fv.pending {
-            "<span class=\"badge pre\">pending</span>".to_string()
+            "<span class=\"badge pend\">pending</span>".to_string()
         } else if !p.enabled {
             "<span class=\"badge un\">disabled</span>".to_string()
         } else if p.listed {
@@ -456,22 +456,13 @@ pub fn admin_package_page(
             "<span class=\"badge\">unlisted</span>".to_string()
         };
         if fv.flagged {
-            status.push_str(" <span class=\"badge\" title=\"policy\">flagged</span>");
+            status.push_str(" <span class=\"badge flag\" title=\"policy\">flagged</span>");
         }
         if fv.pinned {
             status.push_str(" <span class=\"badge pin\">pinned</span>");
         }
 
         let mut actions = String::new();
-        // Only what clients could fetch too: a disabled or pending version is
-        // withheld by the download endpoint, and a link to a 404 helps nobody.
-        if p.enabled && !fv.pending {
-            let _ = write!(
-                actions,
-                "<a class=\"btn\" href=\"{}\" aria-label=\"Download {dv}\">Download</a>",
-                escape_html(&urls.package_download(&lower, &v)),
-            );
-        }
         let report = extras.reports.iter().find(|r| r.version == v);
         let problems = report.map(|r| r.problems(extras.files)).unwrap_or_default();
         if fv.pending {
@@ -525,7 +516,7 @@ pub fn admin_package_page(
                 Some((_, true)) => {
                     let _ = write!(
                         status,
-                        " <span class=\"badge pre\">pending in {}</span>",
+                        " <span class=\"badge pend\">pending in {}</span>",
                         escape_html(target)
                     );
                 }
@@ -554,6 +545,17 @@ pub fn admin_package_page(
         } else {
             actions.push_str(&button(&v, "pin", "Pin"));
         }
+        // Download sits after the state actions, so that its absence on a
+        // withheld version does not shift them, and Delete stays last.
+        // Only what clients could fetch too: a disabled or pending version is
+        // withheld by the download endpoint, and a link to a 404 helps nobody.
+        if p.enabled && !fv.pending {
+            let _ = write!(
+                actions,
+                "<a class=\"btn\" href=\"{}\" aria-label=\"Download {dv}\">Download</a>",
+                escape_html(&urls.package_download(&lower, &v)),
+            );
+        }
         // A pin keeps a version from retention, not from an admin: say so
         // before deleting one.
         let confirm = if fv.pinned {
@@ -568,7 +570,7 @@ pub fn admin_package_page(
         };
         let _ = write!(
             actions,
-            "<form method=\"post\" action=\"{a}\" data-confirm=\"{confirm}\">{csrf}\
+            "<form class=\"del\" method=\"post\" action=\"{a}\" data-confirm=\"{confirm}\">{csrf}\
              <button type=\"submit\" class=\"danger\">Delete</button></form>",
             a = action(&v, "delete"),
             confirm = escape_html(&confirm),
@@ -605,26 +607,51 @@ pub fn admin_package_page(
         }
         let _ = write!(
             rows,
-            "<tr><td class=\"pick\"><input type=\"checkbox\" name=\"v\" value=\"{dv}\" \
+            "<tr{off}><td class=\"pick\"><input type=\"checkbox\" name=\"v\" value=\"{dv}\" \
              form=\"bulk\" aria-label=\"Select {dv}\"></td>\
              <td>{pre}<span class=\"nw\">{dv}</span>{notes}</td><td>{status}</td>\
              <td class=\"muted\">{dl}</td>\
              <td><div class=\"actions\">{actions}</div></td></tr>",
             pre = if p.is_prerelease() {
-                "<span class=\"badge pre\">pre</span> "
+                "<span class=\"badge pre\">prerelease</span> "
             } else {
                 ""
             },
             dl = group_digits(p.downloads as i64),
+            off = if p.enabled { "" } else { " class=\"off\"" },
         );
     }
 
     // The selection form. "Enable" comes first on purpose: pressing Enter in a
     // form submits it with its first button, and that must never be Delete.
-    let approve = if ordered.iter().any(|fv| fv.pending) {
-        "<button type=\"submit\" name=\"op\" value=\"approve\">Approve</button>"
+    // The selection's Approve asks, as each row's does, when a pending
+    // version's internalizer report does not match its package.
+    let mismatched: Vec<String> = ordered
+        .iter()
+        .filter(|fv| fv.pending)
+        .map(|fv| fv.package.normalized_version())
+        .filter(|v| {
+            extras
+                .reports
+                .iter()
+                .find(|r| r.version == *v)
+                .is_some_and(|r| !r.problems(extras.files).is_empty())
+        })
+        .collect();
+    let approve = if !ordered.iter().any(|fv| fv.pending) {
+        String::new()
+    } else if mismatched.is_empty() {
+        "<button type=\"submit\" name=\"op\" value=\"approve\">Approve</button>".to_string()
     } else {
-        ""
+        format!(
+            "<button type=\"submit\" name=\"op\" value=\"approve\" \
+             data-confirm=\"{}\">Approve</button>",
+            escape_html(&format!(
+                "The internalizer report does not match the package for {id} {}. Approve \
+                 the selection anyway?",
+                mismatched.join(", ")
+            ))
+        )
     };
     let transfer = if extras.transfer_targets.is_empty() {
         String::new()
@@ -1171,13 +1198,13 @@ mod tests {
         assert!(
             html.contains(
                 "<li><span><a class=\"id\" href=\"/admin/packages/waits.%3Cb%3E\">\
-                 Waits.&lt;b&gt;</a> <span class=\"badge pre\">2 pending</span></span>\
+                 Waits.&lt;b&gt;</a> <span class=\"badge pend\">2 pending</span></span>\
                  <span class=\"muted\">3 versions</span></li>"
             ),
             "{html}"
         );
         assert!(
-            html.contains(" <span class=\"badge\" title=\"policy\">1 flagged</span>"),
+            html.contains(" <span class=\"badge flag\" title=\"policy\">1 flagged</span>"),
             "{html}"
         );
         assert!(html.contains(">Plain.Pkg</a></span><span class=\"muted\">1 version</span>"));

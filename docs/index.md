@@ -45,21 +45,39 @@ on an air-gapped network.
 
 ## Quick start
 
-```bash
-# Build (Rust 1.89+) and run with an API key
-cargo build --release
-YANUGET_API_KEY=change-me ./target/release/yanuget
-```
+Start the server, in a container or from a release archive:
 
 ```bash
-# Add the feed and push a package
+docker run -d --name yanuget -p 5000:5000 \
+  -e YANUGET_API_KEY=change-me -v yanuget-data:/data \
+  ghcr.io/thoscut/yanuget:latest
+# or, unpacked from a release: YANUGET_API_KEY=change-me ./yanuget
+```
+
+Before the first client command: the server speaks HTTPS with a self-signed
+certificate (`/data/tls/cert.pem` in the container, `./data/tls/cert.pem`
+next to the binary), and NuGet clients refuse it until it is trusted. How, per
+system: [Trusting the default certificate](clients.md#trusting-the-default-certificate).
+For production, use a real certificate or a reverse proxy
+([Configuration → TLS](configuration.md#tls)).
+
+```bash
+# No package yet? Make one.
+dotnet new classlib -n MyPackage
+dotnet pack MyPackage -o . -p:Version=1.0.0
+
+# Add the feed and push it
 dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget
 dotnet nuget push MyPackage.1.0.0.nupkg --source yanuget --api-key change-me
+
+# Use it from another project
+dotnet new console -n UseIt && cd UseIt
+dotnet add package MyPackage --version 1.0.0 --source yanuget
 ```
 
-By default the server listens on `https://0.0.0.0:5000` with an auto-generated
-self-signed certificate. See [Configuration → TLS](configuration.md#tls) for
-production certificates or running behind a TLS-terminating reverse proxy.
+Chocolatey works the same way with `choco push` and `choco install`; see
+[Clients](clients.md). `change-me` is a placeholder: any feed others can reach
+needs a long random key.
 
 ## Highlights
 

@@ -134,10 +134,12 @@ async fn admin_acts_on_the_local_server_by_the_name_it_serves() {
     let config = cli_config(data.path(), port, &settings(false));
     let disable = |key: &str| {
         let mut command = yanuget_command();
+        // The options after the action, where they are easy to append in a
+        // script: `--config` and `--feed` are global.
         command
+            .args(["admin", "disable", "Cli.Pkg", "1.0.0", "--feed", "gated"])
             .arg("--config")
             .arg(&config)
-            .args(["admin", "--feed", "gated", "disable", "Cli.Pkg", "1.0.0"])
             .env("YANUGET_ADMIN_KEY", key);
         command
     };

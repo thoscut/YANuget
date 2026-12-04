@@ -302,7 +302,7 @@ impl Config {
 }
 
 pub(super) fn env_error(name: &str, why: &str) -> Error {
-    Error::BadRequest(format!("environment variable {name} {why}"))
+    Error::Config(format!("environment variable {name} {why}"))
 }
 
 /// The spellings a boolean environment variable accepts, case-insensitively.

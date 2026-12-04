@@ -241,10 +241,28 @@ fn carries_credential(headers: &HeaderMap) -> bool {
 pub struct FailedAuth(pub u32);
 
 fn too_many(window_secs: u64) -> Response {
+    refused(window_secs, "rate limit exceeded".to_string())
+}
+
+/// The answer once an address is out of failed sign-ins. It reads apart from
+/// the general limit, because the cure differs: a correct key is refused
+/// too, and the fix is to find the client still sending a wrong one.
+fn locked_out(window_secs: u64) -> Response {
+    refused(
+        window_secs,
+        format!(
+            "too many failed sign-ins from this address: requests with a key are refused \
+             for up to {window_secs} s, a correct key included; look for a client still \
+             sending an old or wrong key"
+        ),
+    )
+}
+
+fn refused(window_secs: u64, message: String) -> Response {
     (
         StatusCode::TOO_MANY_REQUESTS,
         [(header::RETRY_AFTER, window_secs.to_string())],
-        Json(serde_json::json!({ "error": "rate limit exceeded" })),
+        Json(serde_json::json!({ "error": message })),
     )
         .into_response()
 }
@@ -269,7 +287,7 @@ pub async fn enforce(State(throttle): State<Throttle>, req: Request, next: Next)
     if let Some(failures) = failures {
         // Out of guesses: refuse before the credential is even compared.
         if failures.is_exhausted(ip) {
-            return too_many(failures.window_secs());
+            return locked_out(failures.window_secs());
         }
     }
     let response = next.run(req).await;
@@ -281,6 +299,15 @@ pub async fn enforce(State(throttle): State<Throttle>, req: Request, next: Next)
         // Past the budget the rest would change nothing.
         for _ in 0..failed {
             if !failures.check(ip) {
+                // Once per lockout: the next requests with a key are refused
+                // before they get here.
+                tracing::warn!(
+                    client = %ip,
+                    window_secs = failures.window_secs(),
+                    "client locked out after too many failed sign-ins \
+                     (rate_limit.max_failed_auth); requests with a key, a correct one \
+                     included, are refused until the window passes"
+                );
                 break;
             }
         }

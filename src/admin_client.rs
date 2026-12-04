@@ -144,7 +144,22 @@ impl AdminClient {
             .await
             .with_context(|| format!("no answer from {}", crate::mirror::redact_url(&url)))?;
         let status = resp.status();
-        if !status.is_redirection() {
+        // Success is exactly `303 See Other`. Another redirect is most
+        // likely a proxy or a login gateway in front of the server, and the
+        // action did not happen.
+        if status.is_redirection() && status != StatusCode::SEE_OTHER {
+            let to = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("nowhere");
+            bail!(
+                "{} {id} {version}: the server answered {status}, redirecting to {to}; \
+                 nothing was changed. Is a proxy or login gateway in front of it?",
+                action.route()
+            );
+        }
+        if status != StatusCode::SEE_OTHER {
             bail!("{} {id} {version}: {}", action.route(), failure(resp).await);
         }
         let location = resp

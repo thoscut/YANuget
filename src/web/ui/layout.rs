@@ -43,7 +43,7 @@ U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}\
 @media(prefers-color-scheme:light){:root{\
 --floor:#e6e9ec;--stock:#fff;--ink:#16191d;--pencil:#56606b;--rule:#c5cbd2;--code:#f2f4f6;\
 --hivis:#ffd100;--onhivis:#16191d;--focus:#16191d;--ctl:#7a8591;\
---warn:#8a5a00;--ok:#1b7a3a;--danger:#c0262d;--ondanger:#fff;--dangerfg:#c0262d}}\
+--warn:#8a5a00;--ok:#176f35;--danger:#c0262d;--ondanger:#fff;--dangerfg:#c0262d}}\
 *{box-sizing:border-box}\
 html{-webkit-text-size-adjust:100%;text-size-adjust:100%}\
 button,input,select{font-family:inherit}\
@@ -91,6 +91,7 @@ h2{margin:0 0 10px;font-size:19px;font-weight:750}\
 .seg a+a{border-left:2px solid var(--ink)}\
 .seg a[aria-current]{background:var(--ink);color:var(--stock)}\
 .seg a:focus-visible{outline-offset:-6px}\
+.seg a[aria-current]:focus-visible{outline-color:var(--stock)}\
 .manifest{list-style:none;margin:0;padding:0;border-top:2px solid var(--ink)}\
 .pkg{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 40px;padding:18px 0 20px;border-bottom:1px solid var(--rule)}\
 .pkg>*{grid-column:1}\
@@ -103,6 +104,7 @@ h2{margin:0 0 10px;font-size:19px;font-weight:750}\
 .tags{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 0;padding:0;list-style:none}\
 .tag{padding:0 8px;border:1px solid var(--rule);border-radius:4px;background:var(--stock);color:var(--pencil);font-size:13px;line-height:20px}\
 a.tag{text-decoration:none}a.tag:hover{border-color:var(--ink)}\
+@media(pointer:coarse){.tag{padding:0 10px;font-size:14px;line-height:30px}.tags{gap:8px}}\
 .filter{display:flex;flex-wrap:wrap;gap:4px 20px;margin:-6px 0 16px;font-size:15px}\
 .popular{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 18px;font-size:14px;color:var(--pencil)}\
 .popular>span{margin-right:6px}.popular .all{margin-left:6px}\
@@ -115,6 +117,8 @@ a.tag{text-decoration:none}a.tag:hover{border-color:var(--ink)}\
 color:var(--pencil);font-size:12px;font-weight:700;line-height:18px;vertical-align:.15em;white-space:nowrap}\
 .badge.pre{color:var(--warn);border-style:dashed}\
 .badge.pin{color:var(--ink)}\
+.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}\
+.atbl tr.off td:not(:last-child){color:var(--pencil)}\
 .doomed{color:var(--dangerfg)}\
 .notice{margin:0 0 24px;padding:12px 16px;background:var(--stock);border:2px solid var(--ink);border-radius:8px;font-weight:600}\
 .notice.warn{border-color:var(--warn)}\
@@ -218,7 +222,7 @@ width:40px;height:40px;border-radius:6px;background:var(--hivis);color:var(--onh
 .atbl .pick{width:2.75em;padding-left:6px}\
 input[type=checkbox]{width:20px;height:20px;margin:0;accent-color:var(--ink)}\
 .actions{display:flex;flex-wrap:wrap;gap:6px}\
-.actions form{margin:0}\
+.actions form{margin:0}.actions form.del{margin-left:12px}\
 .actions button,.bulk button{min-height:38px;font-size:14px;white-space:nowrap}\
 .actions .btn{min-height:38px;padding:0 12px;font-size:14px}\
 button.danger{background:var(--stock);border-color:var(--danger);color:var(--dangerfg)}\
@@ -470,7 +474,8 @@ pub fn error_page(
         ),
         StatusCode::TOO_MANY_REQUESTS => (
             "Too many requests",
-            "This client has been throttled. Wait a moment and try again.",
+            "This client has been throttled, or this address sent too many wrong keys. \
+             Wait a moment and try again.",
         ),
         StatusCode::SERVICE_UNAVAILABLE => (
             "Temporarily unavailable",

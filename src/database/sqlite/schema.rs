@@ -157,7 +157,8 @@ pub(super) async fn migrate(conn: &mut SqliteConnection) -> Result<()> {
 /// Apply every step up to and including `target`.
 pub(super) async fn migrate_to(conn: &mut SqliteConnection, target: i64) -> Result<()> {
     // Nothing to do, the usual case: no need to queue for the write lock.
-    if user_version(conn).await? == LATEST {
+    let started_at = user_version(conn).await?;
+    if started_at == LATEST {
         return Ok(());
     }
     for step in MIGRATIONS.iter().take_while(|m| m.version <= target) {
@@ -182,7 +183,9 @@ pub(super) async fn migrate_to(conn: &mut SqliteConnection, target: i64) -> Resu
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        if current > 0 {
+        // A fresh database runs every step to build the schema; only one
+        // that held data before is worth a line per step.
+        if started_at > 0 && current > 0 {
             tracing::info!(
                 version = step.version,
                 "database migrated: {}",

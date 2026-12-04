@@ -30,12 +30,20 @@ Out of the box YANuget serves HTTPS with a self-signed certificate it generates
 on first start and keeps under `{data_dir}/tls/cert.pem`. NuGet clients refuse a
 certificate they do not trust, so either give the server a real certificate
 ([TLS](configuration.md#tls)), put it behind a reverse proxy that has one, or
-make the clients trust `cert.pem`:
+make the clients trust `cert.pem`. In the container it is at
+`/data/tls/cert.pem`; `docker cp yanuget:/data/tls/cert.pem .` copies it out.
 
 On **Windows**, as administrator, trust it machine-wide:
 
 ```powershell
 certutil -addstore -f Root cert.pem
+```
+
+On **macOS**, trust it for the whole machine:
+
+```bash
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain cert.pem
 ```
 
 On **Debian or Ubuntu**:
@@ -208,6 +216,9 @@ continue:
 ```bash
 curl -fC - -O https://host:5000/v3/package/mylib/1.0.0/mylib.1.0.0.nupkg
 ```
+
+Against the default self-signed certificate, add `--cacert cert.pem` (or `-k`
+for a quick local test).
 
 Ids and versions in these URLs are lower-case. For large files attached to a
 package, `Send-YanugetFile.ps1` (in every release archive) uploads resumably
