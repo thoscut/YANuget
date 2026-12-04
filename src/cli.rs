@@ -18,20 +18,20 @@ pub struct AdminArgs {
     /// Server to talk to, e.g. https://nuget.example.com (the address
     /// clients use, without the feed). Without it, the server on this
     /// machine, at the port and scheme of the configuration.
-    #[arg(long, env = "YANUGET_ADMIN_URL")]
+    #[arg(long, global = true, env = "YANUGET_ADMIN_URL")]
     url: Option<String>,
     /// Feed to act on. Without it, the only feed (or the single implicit
     /// one); a configuration with several feeds needs it.
-    #[arg(long)]
+    #[arg(long, global = true)]
     feed: Option<String>,
     /// Read the admin key from this file. Otherwise it comes from
     /// YANUGET_ADMIN_KEY, and failing that from the feed's admin key in the
     /// configuration. There is deliberately no flag for the key itself: a
     /// value on the command line is visible in `ps`.
-    #[arg(long)]
+    #[arg(long, global = true)]
     admin_key_file: Option<PathBuf>,
     /// PEM file of extra CA certificates to trust for --url (an internal CA).
-    #[arg(long)]
+    #[arg(long, global = true)]
     ca_cert: Option<PathBuf>,
     #[command(subcommand)]
     action: AdminAction,

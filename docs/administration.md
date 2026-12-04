@@ -24,8 +24,8 @@ The gallery is the feed's home page (`/`, or `/{feed}/` with several feeds):
   policy, retention) and the server version. It never shows keys or paths.
 
 The gallery follows the feed's `read_api_key`. Turn it off, together with the
-embedded documentation, with `enable_web_ui = false`; the NuGet endpoints keep
-working.
+embedded documentation, with `enable_web_ui = false`; the NuGet endpoints and
+the admin area keep working, so approvals and `yanuget admin` do too.
 
 ## Turning on the admin area
 
@@ -135,9 +135,13 @@ stable one) is always kept, and pending, disabled and pinned versions are never
 deleted by retention. A feed can override the rules in its own
 `[feeds.retention]` table.
 
-Before trusting the rules with your packages, open `/admin/retention`. It shows
-the rules, what the last cleanup did, and every version the next cleanup would
-delete, with the reason and the space it frees. Its button deletes exactly that
+Before trusting the rules with your packages, start with `interval_hours = 0`
+and open `/admin/retention`. It shows the rules, what the last cleanup did, and
+every version the next cleanup would delete, with the reason and the space it
+frees. Set the interval once the list is what you expect. With an interval set,
+the first scheduled cleanup runs 15 minutes after startup (or one interval
+later, if that is shorter), never at startup itself, so a restart with new
+rules leaves time to look first. Its button deletes exactly that
 list and nothing else; if a push changed the plan in the meantime, nothing is
 deleted and the page shows the new plan. All keys are in
 [Configuration → Retention](configuration.md#retention).

@@ -83,14 +83,14 @@ impl MirrorAuthConfig {
     /// word — so a token the operator believed was in use never was.
     pub fn validate(&self) -> Result<()> {
         if self.username.is_some() && self.token.is_some() {
-            return Err(Error::BadRequest(
+            return Err(Error::Config(
                 "mirror auth sets both username (HTTP Basic) and token (Bearer); \
                  both need the Authorization header, so set only one"
                     .into(),
             ));
         }
         if self.password.is_some() && self.username.is_none() {
-            return Err(Error::BadRequest(
+            return Err(Error::Config(
                 "mirror auth sets a password without a username".into(),
             ));
         }
@@ -370,14 +370,11 @@ impl Config {
         for f in &self.feeds {
             validate_feed_name(&f.name)?;
             if !seen.insert(f.name.to_ascii_lowercase()) {
-                return Err(Error::BadRequest(format!(
-                    "duplicate feed name: {}",
-                    f.name
-                )));
+                return Err(Error::Config(format!("duplicate feed name: {}", f.name)));
             }
             f.mirror
                 .validate()
-                .map_err(|e| Error::BadRequest(format!("feed {:?}: {e}", f.name)))?;
+                .map_err(|e| Error::Config(format!("feed {:?}: {e}", f.name)))?;
             // A feed that sets any push key of its own uses only those; otherwise
             // it falls back to the global keys.
             let feed_keys = combine_keys(&f.api_key, &f.api_keys);
@@ -434,7 +431,7 @@ impl Config {
                         || b.covers(&a.prefix)
                         || a.prefix.eq_ignore_ascii_case(&b.prefix))
                 {
-                    return Err(Error::BadRequest(format!(
+                    return Err(Error::Config(format!(
                         "feeds {:?} and {:?} reserve overlapping id prefixes {:?} and {:?}",
                         a.feed, b.feed, a.prefix, b.prefix
                     )));
@@ -449,7 +446,7 @@ impl Config {
         for f in &resolved {
             if let Some(target) = &f.promotes_to {
                 if !resolved.iter().any(|o| o.name == *target) {
-                    return Err(Error::BadRequest(format!(
+                    return Err(Error::Config(format!(
                         "feed {:?} promotes_to unknown feed {:?}",
                         f.name, target
                     )));

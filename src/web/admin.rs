@@ -343,9 +343,13 @@ pub(super) async fn admin_file_delete(
     let v = parse_version(&version)?;
     // This feed's admin key sets aside an approval here, not one another
     // feed's admin gave: that takes its key too.
+    // A refusal goes through the guard, so that each wrong admin key offered
+    // here counts as a failed guess, as it does at the file endpoints.
     let guard = hosted::ApprovalGuard::for_request(&state, &headers);
-    hosted::detach(&state, &id, &v, &name, guard).await?;
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, &id)).into_response())
+    match hosted::detach(&state, &id, &v, &name, guard.clone()).await {
+        Ok(()) => Ok(Redirect::to(&admin_package_url(&state.feed.prefix, &id)).into_response()),
+        Err(e) => guard.refusal(e),
+    }
 }
 
 /// The feeds this request may copy or move versions into: every other feed
@@ -575,10 +579,14 @@ pub(super) async fn admin_bulk(
         .as_deref()
         .and_then(BulkOp::parse)
         .ok_or_else(|| Error::BadRequest("unknown or missing action".into()))?;
-    let versions = form_fields(&body, "v")
+    let mut versions = form_fields(&body, "v")
         .iter()
         .map(|v| parse_version(v))
         .collect::<Result<Vec<_>>>()?;
+    // Two spellings of one version (`1.0` and `1.0.0`) are one version: a
+    // move would otherwise fail on the second after carrying out the first.
+    versions.sort_by_key(NuGetVersion::normalized);
+    versions.dedup_by_key(|v| v.normalized());
     if versions.is_empty() {
         return Ok(back);
     }

@@ -81,6 +81,15 @@ docker run -d --name yanuget -p 5000:5000 \
   ghcr.io/thoscut/yanuget:latest
 ```
 
+`change-me` is a placeholder: for anything but a first try, use a long random
+key (`openssl rand -hex 24`). The server speaks HTTPS with a self-signed
+certificate from the first start (see [below](#from-source)); copy it out of the
+container to trust it:
+
+```bash
+docker cp yanuget:/data/tls/cert.pem .
+```
+
 ### Pre-built binary
 
 Download the archive for your platform from the
@@ -129,16 +138,29 @@ the `https` in the commands below.
 Nothing will trust that certificate yet, and `dotnet nuget` and `choco` have no
 "ignore the certificate" switch, so pick one of:
 
-- **trust it** — import `{data_dir}/tls/cert.pem` into your OS trust store;
+- **trust it** — import `{data_dir}/tls/cert.pem` into your OS trust store, as
+  [Trusting the default certificate](docs/clients.md#trusting-the-default-certificate)
+  shows for Windows, macOS and Linux;
 - **turn TLS off for local work** — `YANUGET_TLS_ENABLED=false`, then use
-  `http://localhost:5000` in the commands below;
+  `http://localhost:5000` in the commands below. NuGet warns about an `http`
+  source, and from the .NET 10 SDK on refuses it (`NU1302`) unless the source
+  carries `allowInsecureConnections="true"` in `nuget.config`. Never for a
+  server anyone else uses;
 - **use a real certificate** in production via `tls_cert_path`/`tls_key_path`,
   or terminate TLS at a reverse proxy and set `tls_enabled = false`.
 
-`curl` is the exception — it takes `-k`/`--insecure`, which is why the examples
-further down use it. See [docs/configuration.md](docs/configuration.md#tls).
+`curl` is the exception: it takes `-k`/`--insecure`, so
+`curl -k https://localhost:5000/health/ready` is a quick first check that the
+server is up. See [docs/configuration.md](docs/configuration.md#tls).
 
 ### Add the feed and push a package
+
+No package at hand? Make one to try the feed with:
+
+```bash
+dotnet new classlib -n MyPackage
+dotnet pack MyPackage -o . -p:Version=1.0.0   # writes MyPackage.1.0.0.nupkg
+```
 
 ```bash
 dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget
@@ -151,8 +173,13 @@ dotnet nuget push MyPackage.1.0.0.nupkg \
 ### Restore from it
 
 ```bash
-dotnet restore --source https://localhost:5000/v3/index.json
+dotnet new console -n UseIt && cd UseIt
+dotnet add package MyPackage --version 1.0.0 --source yanuget
 ```
+
+The package also shows up in the gallery at `https://localhost:5000/`. If the
+feed requires approval, the push answers with a warning that the version is
+pending, and it appears only once an admin approves it.
 
 ---
 
@@ -167,7 +194,7 @@ The essentials:
 
 | Setting | Env var | Default | Notes |
 | --- | --- | --- | --- |
-| API key | `YANUGET_API_KEY` | *(none)* | Required to push/delete. **Set this.** |
+| API key | `YANUGET_API_KEY` | *(none)* | The push/delete key. Unset, anyone who can reach the port may push and delete. **Set this.** |
 | Listen port | `YANUGET_PORT` | `5000` | |
 | Data directory | `YANUGET_DATA_DIR` | `./data` | Holds the package store and SQLite DB. |
 | Base URL | `YANUGET_BASE_URL` | *(per-request)* | Derived from `Host`/`X-Forwarded-*` (trusted peers only) if unset. |

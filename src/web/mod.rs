@@ -215,8 +215,13 @@ fn feed_routes(state: AppState) -> Router {
     // Built as its own router so `html_errors` wraps only the pages a person
     // reads. The v3 endpoints must keep answering errors as JSON — that is what
     // a NuGet client parses.
+    //
+    // The admin area is mounted whatever `enable_web_ui` says: it has its own
+    // key, and without it a feed that requires approval could never approve
+    // anything, nor could `yanuget admin` reach it.
+    let mut ui = Router::new();
     if state.config.enable_web_ui {
-        let mut ui = Router::new()
+        ui = ui
             .route("/", get(gallery))
             .route("/packages", get(gallery))
             .route("/packages/{id}", get(package_detail))
@@ -230,65 +235,65 @@ fn feed_routes(state: AppState) -> Router {
             .route("/docs", get(docs::docs_root))
             .route("/docs/", get(docs::docs_index))
             .route("/docs/{*path}", get(docs::serve_docs));
-
-        // Admin area (disable/enable/delete/approve/promote versions), behind
-        // HTTP Basic auth. Only mounted when an admin key is configured.
-        //
-        // Authentication is a `route_layer` over the whole group rather than
-        // the first line of each handler, so a handler added here later cannot
-        // forget it. State changes additionally check a CSRF token in the
-        // handler, since only the handler reads the form body.
-        if state.feed.admin.is_enabled() {
-            let admin = Router::new()
-                .route("/admin", get(admin_dashboard))
-                .route(
-                    "/admin/packages/{id}",
-                    get(admin_package).merge(admin_post(admin_bulk)),
-                )
-                .route(
-                    "/admin/packages/{id}/{version}/disable",
-                    admin_post(admin_disable),
-                )
-                .route(
-                    "/admin/packages/{id}/{version}/enable",
-                    admin_post(admin_enable),
-                )
-                .route(
-                    "/admin/packages/{id}/{version}/delete",
-                    admin_post(admin_delete),
-                )
-                .route(
-                    "/admin/packages/{id}/{version}/approve",
-                    admin_post(admin_approve),
-                )
-                .route(
-                    "/admin/packages/{id}/{version}/promote",
-                    admin_post(admin_promote),
-                )
-                .route("/admin/packages/{id}/{version}/pin", admin_post(admin_pin))
-                .route(
-                    "/admin/packages/{id}/{version}/unpin",
-                    admin_post(admin_unpin),
-                )
-                .route(
-                    "/admin/packages/{id}/{version}/files/{name}/delete",
-                    admin_post(admin_file_delete),
-                )
-                .route("/admin/retention", get(admin_retention))
-                .route("/admin/retention/run", admin_post(admin_retention_run))
-                .route_layer(axum::middleware::from_fn_with_state(
-                    state.clone(),
-                    admin_gate,
-                ));
-            ui = ui.merge(admin);
-        }
-        router = router.merge(ui.layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            html_errors,
-        )));
     } else {
         router = router.route("/", get(index_page));
     }
+
+    // Admin area (disable/enable/delete/approve/promote versions), behind
+    // HTTP Basic auth. Only mounted when an admin key is configured.
+    //
+    // Authentication is a `route_layer` over the whole group rather than
+    // the first line of each handler, so a handler added here later cannot
+    // forget it. State changes additionally check a CSRF token in the
+    // handler, since only the handler reads the form body.
+    if state.feed.admin.is_enabled() {
+        let admin = Router::new()
+            .route("/admin", get(admin_dashboard))
+            .route(
+                "/admin/packages/{id}",
+                get(admin_package).merge(admin_post(admin_bulk)),
+            )
+            .route(
+                "/admin/packages/{id}/{version}/disable",
+                admin_post(admin_disable),
+            )
+            .route(
+                "/admin/packages/{id}/{version}/enable",
+                admin_post(admin_enable),
+            )
+            .route(
+                "/admin/packages/{id}/{version}/delete",
+                admin_post(admin_delete),
+            )
+            .route(
+                "/admin/packages/{id}/{version}/approve",
+                admin_post(admin_approve),
+            )
+            .route(
+                "/admin/packages/{id}/{version}/promote",
+                admin_post(admin_promote),
+            )
+            .route("/admin/packages/{id}/{version}/pin", admin_post(admin_pin))
+            .route(
+                "/admin/packages/{id}/{version}/unpin",
+                admin_post(admin_unpin),
+            )
+            .route(
+                "/admin/packages/{id}/{version}/files/{name}/delete",
+                admin_post(admin_file_delete),
+            )
+            .route("/admin/retention", get(admin_retention))
+            .route("/admin/retention/run", admin_post(admin_retention_run))
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                admin_gate,
+            ));
+        ui = ui.merge(admin);
+    }
+    router = router.merge(ui.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        html_errors,
+    )));
 
     if state.feed.read_auth.is_enabled() {
         router = router.layer(axum::middleware::from_fn(gated_feed_headers));

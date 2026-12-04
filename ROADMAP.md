@@ -10,7 +10,7 @@ requests can reference them, and ticked off rather than deleted when they land.
 ## Open items
 
 Everything still open across this file and the project's working threads, as
-of 2026-11-16 (0.10.0 is the latest release). The entries further down hold
+of 2026-12-04 (0.10.0 is the latest release). The entries further down hold
 the detail; this list is the index.
 
 **Server, after 0.10.0** ([Target releases](#target-releases))
@@ -59,6 +59,16 @@ the detail; this list is the index.
   three fix rounds left in two places, `TEST-32` the migration tests behind
   a proxy, `DEP-25` a checksum check before skipping a crate on crates.io.
 
+**From the review of 2026-12-04** ([below](#review-of-2026-12-04))
+
+- First, for the owner: `PROC-1` release 0.11.0 before the next review,
+  `INT-37` decide the internalizer's course, `PROC-2` slim this file.
+- Server: `COR-55` a safer `restore --force`, `SEC-58` a feed without a
+  push key, `UX-1` CLI errors without backtraces, `UX-2` a `401` that names
+  the key, `UX-3` an incident id on `5xx`.
+- Pages and docs: `UX-4` to `UX-11`, `DOC-36` to `DOC-42`, `CI-25` `choco`
+  in CI, `CI-26` the plain-HTTP route with the real `dotnet`.
+
 **Dependencies**
 
 - `DEP-14` Drop the `cargo audit` ignore for `RUSTSEC-2026-0459` (bundled
@@ -85,6 +95,126 @@ the detail; this list is the index.
 - The internalizer's [open questions](#open-questions), above all the Windows
   license for the golden images (needed before `INT-13` ships) and the
   release scheme for the tool.
+
+## Review of 2026-12-04
+
+A review from five other angles than before: a technical reviewer, a
+designer, a psychologist, a pedagogue and a critic, over the branch of the
+review of 2026-11-16 (`1829480`, not yet released). The reports are in German,
+in the project's shared files (`review-2026-12-04/`). The ids `T-…`, `D-…`,
+`P-…`, `L-…` and `K-…` in the changelog are theirs.
+
+### Fixed with the review
+
+- [x] **`T-3` The admin page's file delete did not count wrong
+  `X-YANuget-Admin-Key` headers** against `max_failed_auth`, the last gap in
+  `SEC-55`. *Done:* refused through `ApprovalGuard::refusal`, with a test that
+  failed before.
+- [x] **`T-1`, `T-4`, `T-9` A blank key in the file read as no key**, making a
+  read-gated feed public. *Done:* an error like `SEC-31`'s for the
+  environment; the short-key check is one list for startup and `config check`.
+- [x] **`T-2` `enable_web_ui = false` removed `/admin`.** *Done:* the admin
+  area is mounted either way.
+- [x] **`T-5`, `T-6`, `T-7`, `T-8`/`D-5`** the selection's Approve asks like a
+  row's; duplicate versions in a selection; only `303` is success for
+  `yanuget admin`; global CLI options.
+- [x] **`P-1` Turning retention on and restarting deleted at once.** *Done:*
+  the first sweep waits 15 minutes; the docs say to preview with
+  `interval_hours = 0` first.
+- [x] **`P-2` A push said only `201`.** *Done:* `X-NuGet-Warning` for
+  pending, flagged and pruned.
+- [x] **`P-4` A failed-sign-in lockout looked like the general rate limit.**
+  *Done:* its own message, a log line, a troubleshooting row.
+- [x] **`P-6`** configuration errors no longer read "invalid request".
+- [x] **`D-1` to `D-4`, `D-8`, `D-9`, `D-10`, `D-14`** focus ring on the
+  selected segment, admin badges and row layout, the settings page's approval
+  line, contrast of *active*, migration log lines on a fresh database, help
+  text, tag size on touch screens.
+- [x] **`L-1`, `L-2`, `L-3`, `L-12`, `K-10`** quick starts with a package to
+  push and a restore that shows it, the certificate before the first command
+  (container, macOS, `NU1302` on the HTTP route), the embedded quick start
+  aligned with the README, the push key's wording.
+
+### Process and scope (the critic's findings)
+
+- [ ] **`PROC-1` Release before the next review.** Six reviews in nine weeks;
+  the fixes of 2026-11-16 (including security fixes) are unreleased, and five
+  Dependabot pull requests wait. Proposal: tag 0.11.0 from #102 and this
+  branch, then one review per release with a single fix round, and no new
+  features until 1.0 beyond what a real operator asks for. Owner's call.
+- [ ] **`PROC-2` This file is an archive, not a work list** (1,200 lines,
+  about 185 ids, most of them done). Proposal: move every closed review
+  section into `reviews/` and keep only open items here, under 150 lines.
+- [ ] **`INT-37` The internalizer's course.** About 15,000 lines, not usable
+  yet, and blocked since 2026-10-15 on the Windows image licence. Options: an
+  MVP without the sandbox, on the existing static checks and overrides, or
+  freezing it. Owner's call.
+- [ ] **`PROC-3` Evidence from users.** No outside issue yet; the memory
+  figure for large packages was measured once (5 GiB, 2026-08-05) and the
+  25 GB claim extrapolated. Find one pilot operator and re-measure at 25 GB.
+- [ ] **`PROC-4` Settings grow from reviews, not from operators** (some 100
+  fields). New switches only on an operator's request; review whether the
+  `507`/`429` behaviour of the last hardening rounds hurts parallel CI pushes.
+- [ ] **`PROC-5` Three ways to attach a file** (PUT, tus, SSH inbox): decide
+  whether all three stay.
+
+### Server
+
+- [ ] **`COR-55` (`P-3`) `restore --force`** shows nothing of what it
+  replaces and keeps no copy of it. Print what the live data holds, move it
+  aside instead of deleting, ask unless `--yes`.
+- [ ] **`SEC-58` (`P-7`) A feed without a push key is open to anyone.** The
+  banner and `config check` say so; consider refusing to start without one
+  unless an explicit `allow_anonymous_push = true` says it is meant.
+- [ ] **`UX-1` (`T-10`, `D-11`) CLI errors** print a backtrace under
+  `RUST_BACKTRACE=1` and start with `Error:`; print `error: …` with the cause
+  chain, and send `config check`'s errors to stderr.
+- [ ] **`UX-2` (`P-5`) A `401` says only "unauthorized".** Name the key the
+  action takes and whether none or a wrong one was sent; drop the
+  `forbidden:`/`conflict:` prefixes from the reason phrase. With `DEP-23`.
+- [ ] **`UX-3` (`P-9`) A `5xx` has no incident id** to find in the log.
+- [ ] **`UX-4` (`P-11`)** attached files that are turned off answer "package
+  not found".
+- [ ] **`UX-5` (`P-12`, `P-13`)** confirmations that name the version and
+  target, and the count of a selection.
+
+### Pages
+
+- [ ] **`UX-6` (`P-15`)** explain *unlisted* on the package page; show where
+  a mirrored package came from.
+- [ ] **`UX-7` (`D-6`, `L-7`)** the install method shown first: by the
+  package's kind rather than always `primary_client`; the first-run page
+  follows `primary_client`.
+- [ ] **`UX-8` (`D-7`)** a way back from `/docs` to the gallery; the
+  placeholder follows the dark theme.
+- [ ] **`UX-9` (`D-12`)** a next step on an empty search and a package `404`.
+- [ ] **`UX-10` (`D-13`)** commands on narrow screens break inside words;
+  break at `/` and before options.
+- [ ] **`UX-11` (`D-15`)** the dark theme's heavy near-white rules.
+
+### Documentation and CI
+
+- [ ] **`DOC-36` (`L-4`, `L-5`, `L-8`, `P-10`)** a getting-started tutorial,
+  a concepts page with a glossary (feed, push key, pending, internalizer,
+  SSQP), a path from trying to running it, and the configuration reference
+  entered by scenario instead of 800 lines of table.
+- [ ] **`DOC-37` (`P-14`)** troubleshooting by symptom, and a short runbook
+  for an outage.
+- [ ] **`DOC-38` (`D-16`, `L-14`)** the README: users' chapters before
+  development and architecture, one source for the quick start.
+- [ ] **`DOC-39` (`L-9`)** `CONTRIBUTING.md`: the helpers in `tests/common`,
+  running one test, a checklist for a new configuration key, first tasks.
+- [ ] **`DOC-40` (`L-6`)** one running example (package, feeds, host) across
+  the docs.
+- [ ] **`DOC-41` (`L-13`)** the example configuration in the image and the
+  offline docs.
+- [ ] **`DOC-42` (`K-12`)** the changelog's *Unreleased* section has grown
+  past 300 lines; summarise for operators, details in the commits.
+- [ ] **`CI-25` (`K-4`)** Chocolatey is named as the main target, but `choco`
+  runs in no CI job; push and install with it once per run.
+- [ ] **`CI-26` (`L-2`)** the plain-HTTP route (`tls_enabled = false` with
+  `allowInsecureConnections`) with the real `dotnet`, so the documented local
+  setup does not go stale.
 
 ## Review of 2026-11-16
 

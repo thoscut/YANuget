@@ -488,6 +488,84 @@ async fn the_files_of_a_version_approved_elsewhere_change_only_with_that_feeds_a
     );
 }
 
+/// The admin page's file delete counts each wrong `X-YANuget-Admin-Key` as
+/// a failed guess, like the file endpoints: holding staging's admin key is
+/// no way to guess prod's at the general request rate (`SEC-55`).
+#[tokio::test]
+async fn wrong_admin_keys_at_the_admin_pages_file_delete_count_as_failed_guesses() {
+    const STAGING_ADMIN: &str = "staging-admin";
+    const PROD_ADMIN: &str = "prod-admin";
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        c.rate_limit.max_failed_auth = 3;
+        let mut staging = feed("staging");
+        staging.admin_api_key = Some(STAGING_ADMIN.into());
+        staging.promotes_to = Some("prod".into());
+        let mut prod = feed("prod");
+        prod.admin_api_key = Some(PROD_ADMIN.into());
+        prod.requires_approval = true;
+        c.feeds = vec![staging, prod];
+    })
+    .await;
+    let pushed = push_to(
+        &server,
+        "/staging/api/v2/package",
+        API_KEY,
+        build_nupkg("Ring.Pkg", "1.0.0", b"x"),
+    )
+    .await;
+    assert_eq!(pushed.status(), reqwest::StatusCode::CREATED);
+    let attached = server
+        .client
+        .put(server.url("/staging/api/v2/files/Ring.Pkg/1.0.0/setup.zip"))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .body(image_bytes(1))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(attached.status(), reqwest::StatusCode::CREATED);
+    let promoted = no_redirect()
+        .post(server.url("/staging/admin/packages/ring.pkg/1.0.0/promote"))
+        .basic_auth("admin", Some(STAGING_ADMIN))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(admin_body(STAGING_ADMIN))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(promoted.status(), reqwest::StatusCode::SEE_OTHER);
+    let approve_fields = shown_review_fields_in(&server, "/prod", PROD_ADMIN).await;
+    let approved = no_redirect()
+        .post(server.url("/prod/admin/packages/ring.pkg/1.0.0/approve"))
+        .basic_auth("admin", Some(PROD_ADMIN))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("{}&{approve_fields}", admin_body(PROD_ADMIN)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(approved.status(), reqwest::StatusCode::SEE_OTHER);
+
+    let from_page = |extra: &'static str| {
+        no_redirect()
+            .post(server.url("/staging/admin/packages/ring.pkg/1.0.0/files/setup.zip/delete"))
+            .basic_auth("admin", Some(STAGING_ADMIN))
+            .header("X-YANuget-Admin-Key", extra)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(admin_body(STAGING_ADMIN))
+            .send()
+    };
+    for guess in ["guess-1", "guess-2", "guess-3"] {
+        assert_eq!(
+            from_page(guess).await.unwrap().status(),
+            reqwest::StatusCode::FORBIDDEN
+        );
+    }
+    // Out of guesses: prod's right key is refused before it is compared.
+    assert_eq!(
+        from_page(PROD_ADMIN).await.unwrap().status(),
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
 /// The inbox holds no credentials, so it is held like a push key: a file
 /// dropped for `staging` is not attached to a version `prod`, which reviews
 /// what it serves, has approved (`SEC-33`).
@@ -804,6 +882,8 @@ async fn the_admin_page_shows_a_pending_versions_report() {
     assert!(html.contains("trust on first use"));
     assert!(html.contains("extra.msi is not attached"), "{html}");
     assert!(html.contains("Approve it anyway?"));
+    // The selection's Approve asks too (`T-5` of the review of 2026-12-04).
+    assert!(html.contains("Approve the selection anyway?"), "{html}");
 
     // Attached, nothing stands in the way any more.
     let put = put_feed_file(
@@ -819,6 +899,7 @@ async fn the_admin_page_shows_a_pending_versions_report() {
     let html = page().await;
     assert!(!html.contains("is not attached"), "{html}");
     assert!(!html.contains("Approve it anyway?"));
+    assert!(!html.contains("Approve the selection anyway?"));
     assert!(html.contains("Internalized; the report is below."));
 }
 
@@ -1106,4 +1187,30 @@ async fn a_feeds_own_keys_as_the_basic_password_are_no_failed_guess() {
     )
     .await;
     assert_eq!(pushed.status(), reqwest::StatusCode::CREATED);
+}
+
+/// A push into a feed that reviews what it serves says so: `201` alone read
+/// as "published" (`P-2` of the review of 2026-12-04).
+#[tokio::test]
+async fn a_push_that_waits_for_approval_says_so() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        let mut gated = feed("gated");
+        gated.requires_approval = true;
+        c.feeds = vec![gated];
+    })
+    .await;
+    let pushed = push_to(
+        &server,
+        "/gated/api/v2/package",
+        API_KEY,
+        build_nupkg("Wait.Pkg", "1.0.0", b"x"),
+    )
+    .await;
+    assert_eq!(pushed.status(), reqwest::StatusCode::CREATED);
+    let warning = pushed.headers()["x-nuget-warning"].to_str().unwrap();
+    assert!(
+        warning.contains("Wait.Pkg 1.0.0 is pending in feed gated"),
+        "{warning}"
+    );
 }

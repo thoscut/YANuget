@@ -50,6 +50,11 @@ pub enum Error {
     #[error("invalid request: {0}")]
     BadRequest(String),
 
+    /// The configuration cannot be used as it is: reported at startup and by
+    /// `yanuget config check`, never to a client.
+    #[error("configuration error: {0}")]
+    Config(String),
+
     /// The package violated a feed policy under a blocking action.
     #[error("policy violation: {0}")]
     PolicyViolation(String),
