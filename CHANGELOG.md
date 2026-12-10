@@ -54,19 +54,14 @@ retention sweep runs 15 minutes after startup instead of at startup.
 - A blank key in the configuration file is an error instead of no key, for
   `api_key`, `api_keys`, `read_api_key`, `preview_api_key` and
   `admin_api_key`, globally and per feed. (`T-1`, `T-4`)
-- RUSTSEC-2026-0459 is not fixed in this release, and `cargo audit` in CI
-  ignores it for now. The SQLite bundled by `libsqlite3-sys` 0.30 (before
-  3.54.0) can return uninitialized page-cache memory when a database is
-  opened with a crafted `-wal` file of another page size next to it. The fix
-  is in `libsqlite3-sys` 0.39, which no sqlx release accepts yet. YANuget
-  opens only its own database in `data_dir` and the snapshot in a backup
-  directory; `restore` copies just the backup's `yanuget.db` and deletes any
-  `-wal` next to the live file before opening it, and `backup` makes, checks and
-  opens its snapshot only in a private directory of its own (`DEP-17`,
-  `SEC-54`). Planting such a file
-  next to the live database takes write access to the data directory, which
-  is control of the server already. The ignore goes when
-  sqlx allows the fixed version. (`DEP-14`)
+- RUSTSEC-2026-0459 is fixed: sqlx 0.9 takes `libsqlite3-sys` 0.40, which
+  bundles SQLite 3.54. Before, the bundled SQLite (before 3.54.0) could return
+  uninitialized page-cache memory when a database was opened with a crafted
+  `-wal` file of another page size next to it, and `cargo audit` in CI
+  ignored the advisory. The ignore is gone. (`DEP-14`)
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
+  RUSTSEC-2026-0659) and `url` 2.5.9 (RUSTSEC-2026-0592); `serde` 1.0.230 and
+  `pin-project-lite` 0.2.19 replace releases that were yanked.
 - Each wrong admin key a request offers at the file and upload endpoints
   counts against `rate_limit.max_failed_auth` on its own, and a request
   offering more admin keys than it could need (more than eight, or one per
@@ -215,6 +210,9 @@ retention sweep runs 15 minutes after startup instead of at startup.
   directory"), not just the operating system's message.
 
 ### Changed
+
+- The minimum supported Rust is 1.94 (from 1.89), for sqlx 0.9; the
+  container image is built with 1.94. (`DEP-14`)
 
 - A push answers `201` with an `X-NuGet-Warning`, which `dotnet`, `nuget`
   and `choco` print, when the version waits for approval, was flagged by the

@@ -3,7 +3,7 @@
 
 use std::collections::hash_map::Entry;
 
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use crate::database::{canonical_id, SearchGroup, SearchPage, SearchRequest, SearchSort, TagCount};
 use crate::error::{Error, Result};
@@ -308,7 +308,7 @@ pub(super) async fn load_groups(
         // The only interpolation is `placeholders`, which is `?5,?6,…`
         // generated from a range — the ids themselves are bound, never
         // formatted in.
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(AssertSqlSafe(sql))
             .bind(feed)
             .bind(i64::from(!listed_only))
             .bind(i64::from(include_prerelease))
@@ -381,7 +381,7 @@ pub(super) async fn load_headlines(
                AND fp.lower_id IN ({})",
             placeholders(4, chunk.len())
         );
-        let mut query = sqlx::query(&sql)
+        let mut query = sqlx::query(AssertSqlSafe(sql))
             .bind(feed)
             .bind(i64::from(include_prerelease))
             .bind(i64::from(include_semver2));
@@ -429,7 +429,7 @@ pub(super) async fn load_headlines(
             );
             // As in `load_groups`, only generated placeholders are formatted
             // in; the keys are bound.
-            let mut query = sqlx::query(&sql).bind(feed);
+            let mut query = sqlx::query(AssertSqlSafe(sql)).bind(feed);
             for (id, version) in &keys {
                 query = query.bind(*id).bind(*version);
             }
@@ -474,7 +474,7 @@ async fn download_totals(
            AND lower_id IN ({id_params}) \
          GROUP BY lower_id"
     );
-    let mut query = sqlx::query(&sql).bind(feed);
+    let mut query = sqlx::query(AssertSqlSafe(sql)).bind(feed);
     for id in chunk {
         query = query.bind(id);
     }

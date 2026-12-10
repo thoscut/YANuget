@@ -9,7 +9,7 @@ one — see [SECURITY.md](SECURITY.md).
 ## Getting set up
 
 ```bash
-# Rust 1.89 or newer (rust-toolchain.toml pins stable).
+# Rust 1.94 or newer (rust-toolchain.toml pins stable).
 cargo build
 
 # The docs site is optional for building — a placeholder page is embedded when
@@ -50,7 +50,7 @@ mkdocs build --strict                       # if you touched docs/
 
 `--locked` builds from `Cargo.lock` as it is; a change that needs a different
 lock has to commit it. CI also runs the tests on the minimum supported Rust
-(1.89) and a `cargo check` on Windows and macOS, for the `cfg(not(unix))`
+(1.94) and a `cargo check` on Windows and macOS, for the `cfg(not(unix))`
 code the Linux jobs never compile.
 
 CI also runs `cargo audit` and `cargo deny check licenses bans sources`

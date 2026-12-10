@@ -18,21 +18,6 @@ updates:
       rustcrypto-hashes:
         patterns: ["md-5", "sha1", "sha2", "digest"]
         update-types: [major]
-    ignore:
-      # sqlx 0.9 requires rustc 1.94 — five minor versions past this crate's
-      # declared MSRV of 1.89. Taking it is not a dependency decision, it is a
-      # decision to drop every toolchain between the two, and that belongs in a
-      # release rather than in a routine bump. The 0.9 API change it brings (SQL
-      # strings must be `&'static str` or explicitly asserted) has already been
-      # prepared for: the query builders are compile-time constants and the
-      # three interpolating call sites take `&'static str` only.
-      #
-      # Scoped to the 0.9 majors, so 0.8.x patches — the ones that would carry a
-      # security fix — still arrive. What this hides does not go unnoticed: the
-      # weekly CI run fails once an sqlx release takes the libsqlite3-sys that
-      # fixes RUSTSEC-2026-0459 (the audit job, ROADMAP `DEP-14`).
-      - dependency-name: sqlx
-        versions: [">=0.9.0"]
 
   # Every action in the workflows is pinned to a full commit SHA with its
   # release in a trailing comment (`@<sha> # v7.0.1`). Dependabot understands
@@ -83,7 +68,7 @@ updates:
     schedule:
       interval: monthly
     ignore:
-      # Same trap as `dtolnay/rust-toolchain` above: `rust:1.89-slim-trixie`
+      # Same trap as `dtolnay/rust-toolchain` above: `rust:1.94-slim-trixie`
       # does not name a version of a dependency, it declares the crate's MSRV.
       # The builder stage is pinned there on purpose so the image build
       # re-checks that the crate still compiles at its floor, and it is raised

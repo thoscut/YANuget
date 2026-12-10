@@ -6,7 +6,7 @@
 //! fills it with rows through plain SQL, and opens it with this build.
 
 use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{Row, SqlitePool};
+use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
 use super::schema::{migrate_to, LATEST};
 use super::test_support::*;
@@ -222,7 +222,10 @@ async fn open(path: &str) -> SqlitePool {
 }
 
 async fn run(pool: &SqlitePool, sql: &str) {
-    sqlx::raw_sql(sql).execute(pool).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+        .execute(pool)
+        .await
+        .unwrap();
 }
 
 /// Write the schema `era` had, empty.
@@ -453,7 +456,7 @@ async fn schema(db: &SqliteDatabase) -> Vec<(String, Option<String>, Vec<String>
     for (kind, name, sql) in entries {
         let mut columns: Vec<String> = Vec::new();
         if kind == "table" {
-            for row in sqlx::query(&format!("PRAGMA table_info(\"{name}\")"))
+            for row in sqlx::query(AssertSqlSafe(format!("PRAGMA table_info(\"{name}\")")))
                 .fetch_all(pool(db))
                 .await
                 .unwrap()
@@ -467,7 +470,10 @@ async fn schema(db: &SqliteDatabase) -> Vec<(String, Option<String>, Vec<String>
 }
 
 async fn count(db: &SqliteDatabase, sql: &str) -> i64 {
-    sqlx::query_scalar(sql).fetch_one(pool(db)).await.unwrap()
+    sqlx::query_scalar(AssertSqlSafe(sql.to_owned()))
+        .fetch_one(pool(db))
+        .await
+        .unwrap()
 }
 
 fn v(s: &str) -> NuGetVersion {
@@ -769,10 +775,13 @@ async fn a_database_from_a_newer_release_is_refused() {
     let path = dir.path().join("new.db").to_string_lossy().into_owned();
     {
         let db = SqliteDatabase::connect(&path).await.unwrap();
-        sqlx::query(&format!("PRAGMA user_version = {}", LATEST + 1))
-            .execute(pool(&db))
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            LATEST + 1
+        )))
+        .execute(pool(&db))
+        .await
+        .unwrap();
     }
     let err = SqliteDatabase::connect(&path).await.unwrap_err();
     assert!(err.to_string().contains("newer release"), "{err}");

@@ -44,7 +44,7 @@
 //! missing, and the foreign-key step counts and logs what it removes. So the
 //! steps are a table of Rust code, numbered by `user_version`.
 
-use sqlx::{Connection, Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Connection, Row, SqliteConnection};
 
 use crate::error::{Error, Result};
 use crate::models::{depends_on_semver2, DependencyGroup};
@@ -179,9 +179,12 @@ pub(super) async fn migrate_to(conn: &mut SqliteConnection, target: i64) -> Resu
         }
         apply(step.step, &mut tx).await?;
         // `PRAGMA` takes no bound parameters; the number is from the table.
-        sqlx::query(&format!("PRAGMA user_version = {}", step.version))
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(AssertSqlSafe(format!(
+            "PRAGMA user_version = {}",
+            step.version
+        )))
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         // A fresh database runs every step to build the schema; only one
         // that held data before is worth a line per step.
@@ -555,7 +558,7 @@ async fn lower_case_prerelease_keys(c: &mut SqliteConnection) -> Result<()> {
         "DROP TABLE temp.v3_memberships",
     ];
     for step in STEPS {
-        sqlx::query(step).execute(&mut *c).await?;
+        sqlx::query(*step).execute(&mut *c).await?;
     }
     Ok(())
 }
@@ -598,7 +601,7 @@ async fn ensure_column(
     column: &'static str,
     def: &'static str,
 ) -> Result<()> {
-    let rows = sqlx::query(&format!("PRAGMA table_info({table})"))
+    let rows = sqlx::query(AssertSqlSafe(format!("PRAGMA table_info({table})")))
         .fetch_all(&mut *c)
         .await?;
     let mut exists = false;
@@ -606,9 +609,11 @@ async fn ensure_column(
         exists |= r.try_get::<String, _>("name")?.eq_ignore_ascii_case(column);
     }
     if !exists {
-        sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column} {def}"))
-            .execute(&mut *c)
-            .await?;
+        sqlx::query(AssertSqlSafe(format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {def}"
+        )))
+        .execute(&mut *c)
+        .await?;
     }
     Ok(())
 }
@@ -860,10 +865,11 @@ async fn add_foreign_keys(c: &mut SqliteConnection) -> Result<()> {
          WHERE p.lower_id = c.lower_id AND p.normalized_version = c.normalized_version)";
     for child in CHILDREN {
         let table = child.table;
-        let orphans: i64 =
-            sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} c WHERE {ORPHAN}"))
-                .fetch_one(&mut *c)
-                .await?;
+        let orphans: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM {table} c WHERE {ORPHAN}"
+        )))
+        .fetch_one(&mut *c)
+        .await?;
         if orphans > 0 {
             tracing::warn!(
                 table,
@@ -873,7 +879,7 @@ async fn add_foreign_keys(c: &mut SqliteConnection) -> Result<()> {
             );
         }
         let columns = child.columns;
-        sqlx::raw_sql(&format!(
+        sqlx::raw_sql(AssertSqlSafe(format!(
             "CREATE TABLE {table}_new ({definition});
              INSERT INTO {table}_new ({columns}) SELECT {columns} FROM {table} c WHERE NOT {ORPHAN};
              DROP TABLE {table};
@@ -881,7 +887,7 @@ async fn add_foreign_keys(c: &mut SqliteConnection) -> Result<()> {
              {indexes}",
             definition = child.definition,
             indexes = child.indexes,
-        ))
+        )))
         .execute(&mut *c)
         .await?;
     }
