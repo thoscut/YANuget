@@ -142,7 +142,9 @@ impl Upstream {
     /// certificate from a private CA. Returns the CA's PEM, which is what an
     /// operator would put in `ca_cert_path`.
     async fn start_tls() -> (Self, String) {
-        // Whichever test gets here first installs the provider.
+        // Whichever test gets here first installs the provider. The same as
+        // the server's (`src/server.rs`), deprecation included.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec!["localhost".to_string()])
