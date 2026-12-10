@@ -17,7 +17,7 @@
 # The builder runs on the build machine's own architecture and cross-compiles
 # for the image's (`TARGETARCH`), because compiling the arm64 image under QEMU
 # emulation works but takes an order of magnitude longer.
-FROM --platform=$BUILDPLATFORM rust:1.89-slim-trixie@sha256:8cffb8fe4e8a95cf0d6a2060375e5a28aff4c752155aa9f1f9193530769bdf66 AS builder
+FROM --platform=$BUILDPLATFORM rust:1.94-slim-trixie@sha256:cf09adf8c3ebaba10779e5c23ff7fe4df4cccdab8a91f199b0c142c53fef3e1a AS builder
 ARG TARGETARCH
 WORKDIR /app
 

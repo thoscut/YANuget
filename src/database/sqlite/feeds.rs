@@ -1,7 +1,7 @@
 //! Feed-scoped reads: what a feed holds, joining `feed_packages` to
 //! `packages`.
 
-use sqlx::Row;
+use sqlx::{AssertSqlSafe, Row};
 
 use crate::database::{
     canonical_id, AdminFilter, AdminOverview, AdminPackageSummary, DatabaseStats, FeedVersion,
@@ -146,7 +146,7 @@ pub(super) async fn find_all_versions_of(
             ),
             placeholders = placeholders(2, chunk.len())
         );
-        let mut query = sqlx::query(&sql).bind(feed);
+        let mut query = sqlx::query(AssertSqlSafe(sql)).bind(feed);
         for id in chunk {
             query = query.bind(canonical_id(id));
         }
@@ -180,9 +180,10 @@ pub(super) async fn retention_versions(
              WHERE fp.feed = ?1 AND fp.lower_id IN ({})",
             placeholders(2, chunk.len())
         );
-        let mut query =
-            sqlx::query_as::<_, (String, String, i64, String, i64, i64, i64, String)>(&sql)
-                .bind(feed);
+        let mut query = sqlx::query_as::<_, (String, String, i64, String, i64, i64, i64, String)>(
+            AssertSqlSafe(sql),
+        )
+        .bind(feed);
         for id in chunk {
             query = query.bind(canonical_id(id));
         }
@@ -234,7 +235,7 @@ pub(super) async fn version_footprints(
              GROUP BY fp.lower_id, fp.normalized_version",
             placeholders(1, chunk.len())
         );
-        let mut query = sqlx::query(&sql);
+        let mut query = sqlx::query(AssertSqlSafe(sql));
         for id in chunk {
             query = query.bind(canonical_id(id));
         }

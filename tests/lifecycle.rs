@@ -547,10 +547,12 @@ async fn a_dry_run_does_not_migrate_the_database() {
         .await
         .unwrap()
         - 1;
-    sqlx::query(&format!("PRAGMA user_version = {older}"))
-        .execute(&mut conn)
-        .await
-        .unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "PRAGMA user_version = {older}"
+    )))
+    .execute(&mut conn)
+    .await
+    .unwrap();
 
     let free = silent_port().await;
     for args in [

@@ -71,12 +71,10 @@ the detail; this list is the index.
 
 **Dependencies**
 
-- `DEP-14` Drop the `cargo audit` ignore for `RUSTSEC-2026-0459` (bundled
-  SQLite before 3.54.0, crafted `-wal` next to a database) once an sqlx
-  release accepts `libsqlite3-sys` 0.39 or later: 0.8 pins `^0.30`, 0.9.0
-  caps it below 0.38. The reasoning for the ignore is next to it in
-  `.github/workflows/ci.yml`; the server opens only its own database and its backup snapshot, and deletes
-  any `-wal` next to either before opening it.
+- ~~`DEP-14`~~ Done: sqlx 0.9 takes `libsqlite3-sys` 0.40 (SQLite 3.54), so
+  the `cargo audit` ignore for `RUSTSEC-2026-0459` and the weekly check for
+  an sqlx release with the fix are gone. The minimum supported Rust rose to
+  1.94 with it.
 
 **Features under discussion**
 
