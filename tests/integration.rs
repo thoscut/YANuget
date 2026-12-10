@@ -549,6 +549,17 @@ async fn prune_on_push_keeps_newest_versions() {
     for v in ["1.0.0", "1.1.0", "1.2.0", "1.3.0"] {
         let resp = push_multipart(&server, API_KEY, build_nupkg("Keep.Me", v, b"x")).await;
         assert_eq!(resp.status(), reqwest::StatusCode::CREATED);
+        // The push says what retention took with it.
+        let warning = resp.headers().get("x-nuget-warning");
+        if v == "1.0.0" || v == "1.1.0" {
+            assert!(warning.is_none(), "{v}: {warning:?}");
+        } else {
+            let warning = warning.unwrap().to_str().unwrap();
+            assert!(
+                warning.contains("retention removed 1 older version of Keep.Me"),
+                "{v}: {warning}"
+            );
+        }
     }
 
     // Only the two newest stable versions remain.

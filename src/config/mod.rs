@@ -214,9 +214,9 @@ impl Config {
         let mut config = match path {
             Some(p) => {
                 let text = std::fs::read_to_string(p)
-                    .map_err(|e| Error::BadRequest(format!("cannot read config {p}: {e}")))?;
+                    .map_err(|e| Error::Config(format!("cannot read config {p}: {e}")))?;
                 toml::from_str(&text)
-                    .map_err(|e| Error::BadRequest(format!("invalid config {p}: {e}")))?
+                    .map_err(|e| Error::Config(format!("invalid config {p}: {e}")))?
             }
             None => Config::default(),
         };
@@ -999,6 +999,43 @@ mod tests {
         assert_eq!(c.files.max_upload_space_percent, 50);
         assert!(with_env(&[("YANUGET_FILES_MAX_UPLOAD_SPACE_PERCENT", "150")]).is_err());
         assert!(with_env(&[("YANUGET_FILES_MAX_UPLOAD_SPACE_PERCENT", "half")]).is_err());
+    }
+
+    #[test]
+    fn a_blank_key_in_the_file_is_an_error_not_a_missing_key() {
+        // As for the environment (`SEC-31`): an empty template value must not
+        // turn a read-gated feed public or drop the admin area unnoticed.
+        for key in [
+            "api_key",
+            "read_api_key",
+            "preview_api_key",
+            "admin_api_key",
+        ] {
+            for blank in ["", "   "] {
+                let toml = format!("[[feeds]]\nname = \"internal\"\n{key} = {blank:?}\n");
+                let c: Config = toml::from_str(&toml).unwrap();
+                let err = c.validate().unwrap_err().to_string();
+                assert!(
+                    err.contains(&format!("feed internal: {key}")),
+                    "{key} {blank:?}: {err}"
+                );
+                assert!(err.contains("blank"), "{err}");
+            }
+        }
+        let c: Config = toml::from_str("admin_api_key = \"\"\n").unwrap();
+        assert!(c
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("admin_api_key"));
+        let c: Config = toml::from_str("api_keys = [\"a-key\", \" \"]\n").unwrap();
+        assert!(c.validate().unwrap_err().to_string().contains("api_keys"));
+        // Several are named at once, so one restart finds them all.
+        let c: Config =
+            toml::from_str("api_key = \"\"\n[[feeds]]\nname = \"a\"\nread_api_key = \"\"\n")
+                .unwrap();
+        let err = c.validate().unwrap_err().to_string();
+        assert!(err.contains("also blank: feed a: read_api_key"), "{err}");
     }
 
     #[test]

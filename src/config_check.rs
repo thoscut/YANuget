@@ -189,6 +189,35 @@ fn check_file_types(feed: &ResolvedFeed, report: &mut Report) {
     }
 }
 
+/// The roles of `feed`'s keys that are shorter than [`MIN_KEY_CHARS`]: what
+/// `config check` and the server's startup both warn about, from one list so
+/// that neither forgets a role the other checks.
+pub fn short_key_roles(feed: &ResolvedFeed) -> Vec<&'static str> {
+    let short = |k: &str| k.chars().count() < MIN_KEY_CHARS;
+    [
+        ("push", feed.api_keys.iter().any(|k| short(k))),
+        ("read", feed.read_api_key.as_deref().is_some_and(short)),
+        (
+            "preview",
+            feed.preview_api_key.as_deref().is_some_and(short),
+        ),
+        ("admin", feed.admin_api_key.as_deref().is_some_and(short)),
+    ]
+    .into_iter()
+    .filter_map(|(role, is_short)| is_short.then_some(role))
+    .collect()
+}
+
+/// `role` with its indefinite article: "a push", "an admin".
+pub fn with_article(role: &str) -> String {
+    let article = if role.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {role}")
+}
+
 fn check_feed(feed: &ResolvedFeed, report: &mut Report) {
     let name = &feed.name;
     if let Some(preview) = &feed.preview_api_key {
@@ -225,21 +254,11 @@ fn check_feed(feed: &ResolvedFeed, report: &mut Report) {
             "feed {name}: no admin key, so it has no /admin area"
         ));
     }
-    let short = |k: &str| k.chars().count() < MIN_KEY_CHARS;
-    for (role, is_short) in [
-        ("push", feed.api_keys.iter().any(|k| short(k))),
-        ("read", feed.read_api_key.as_deref().is_some_and(short)),
-        (
-            "preview",
-            feed.preview_api_key.as_deref().is_some_and(short),
-        ),
-        ("admin", feed.admin_api_key.as_deref().is_some_and(short)),
-    ] {
-        if is_short {
-            report.warnings.push(format!(
-                "feed {name}: a {role} key is shorter than {MIN_KEY_CHARS} characters"
-            ));
-        }
+    for role in short_key_roles(feed) {
+        report.warnings.push(format!(
+            "feed {name}: {} key is shorter than {MIN_KEY_CHARS} characters",
+            with_article(role)
+        ));
     }
     if feed.mirror.enabled {
         if feed.mirror.proxy.is_some() && !feed.mirror.allow_private_upstream {

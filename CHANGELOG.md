@@ -38,8 +38,22 @@ root `.nuspec` is one only before or after decoding, is refused, on a push and
 in a mirror alike. Code that uses `yanuget` as a library: see *Changed*.
 RUSTSEC-2026-0459 is still open, see *Security*.
 
+A key that is set but blank in the configuration file (`read_api_key = ""`,
+what a template writes for an empty value) now stops the server, as a blank
+`YANUGET_*` key variable already did: before, it read as no key, so a
+read-gated feed was served to anyone. Remove the line, or give it a key. The
+admin area now stays when `enable_web_ui = false`. The first scheduled
+retention sweep runs 15 minutes after startup instead of at startup.
+
 ### Security
 
+- The admin page's file delete did not count a wrong `X-YANuget-Admin-Key`
+  against `rate_limit.max_failed_auth`: holding one feed's admin key, a
+  client could guess another feed's at the general request rate. It is now
+  counted like at the file endpoints. (review of 2026-12-04, `T-3`)
+- A blank key in the configuration file is an error instead of no key, for
+  `api_key`, `api_keys`, `read_api_key`, `preview_api_key` and
+  `admin_api_key`, globally and per feed. (`T-1`, `T-4`)
 - RUSTSEC-2026-0459 is not fixed in this release, and `cargo audit` in CI
   ignores it for now. The SQLite bundled by `libsqlite3-sys` 0.30 (before
   3.54.0) can return uninitialized page-cache memory when a database is
@@ -126,6 +140,19 @@ RUSTSEC-2026-0459 is still open, see *Security*.
 
 ### Fixed
 
+- `enable_web_ui = false` also removed `/admin`, so a feed with
+  `requires_approval` could approve nothing, and `yanuget admin` blamed a
+  missing admin key. The admin area is now mounted either way. (`T-2`)
+- A selection naming one version twice (`1.0` and `1.0.0`) moved it and then
+  failed with `404`; it is now one version. (`T-6`)
+- `yanuget admin` took any redirect for success; only `303` is, and another
+  one now says that a proxy may be in the way. (`T-7`)
+- `--config`, and `--url`, `--feed`, `--admin-key-file` and `--ca-cert` of
+  `yanuget admin`, are accepted after the sub-command too. (`T-8`, `D-5`)
+- A fresh database logged nine "database migrated" lines for steps it never
+  needed. (`D-9`)
+- The startup warning about short keys forgot the preview key, which
+  `config check` reported. Both use one list now. (`T-9`)
 - `scripts/Send-YanugetFile.ps1` could not attach a file to a version a feed
   had approved, which since 0.10.0 takes admin credentials next to the push
   key. It has `-AdminKey` (a `SecureString`) now, sent as HTTP Basic
@@ -189,6 +216,32 @@ RUSTSEC-2026-0459 is still open, see *Security*.
 
 ### Changed
 
+- A push answers `201` with an `X-NuGet-Warning`, which `dotnet`, `nuget`
+  and `choco` print, when the version waits for approval, was flagged by the
+  license policy, or `prune_on_push` removed older versions. (`P-2`)
+- An address locked out by `rate_limit.max_failed_auth` gets its own `429`
+  message ("too many failed sign-ins … a correct key included"), and the
+  server logs the lockout once with the address. (`P-4`)
+- Configuration errors read "configuration error: …" instead of "invalid
+  request: …". (`P-6`)
+- The first scheduled retention sweep waits 15 minutes (or one interval, if
+  shorter) after startup, so a restart with new rules leaves time to look at
+  `/admin/retention`. (`P-1`)
+- Admin page: own colours for *pending*, *flagged* and *disabled*; disabled
+  rows are dimmed; *prerelease* spelled out; Download moved behind the state
+  actions so the buttons stay in place, with Delete set apart; the
+  selection's Approve asks when an internalizer report does not match.
+  The focus ring on the selected segment of a segmented control is visible
+  again, the *active* badge meets AA contrast in the light theme, and tags are
+  larger on touch screens. (`D-1` to `D-3`, `D-8`, `D-14`, `T-5`)
+- Settings page: one *Approval* line instead of two that seemed to disagree,
+  and the preferred client by name. (`D-4`)
+- `yanuget --help` says that without a command it runs the server. (`D-10`)
+- Docs: the quick starts make a package to push if there is none, show the
+  restore from a second project, and say how to trust the certificate before
+  the first client command, including in the container and on macOS; the
+  HTTP route names the .NET 10 `NU1302` error. A troubleshooting row covers
+  the failed-sign-in lockout. (`L-1` to `L-3`, `L-12`, `K-10`, `P-4`)
 - The share check of an upload reads what the uploads of the whole push-key
   group hold in one query, not one per feed. (`PERF-23`)
 - `quinn-udp` 0.5.16 replaces 0.5.15 in `Cargo.lock`, against

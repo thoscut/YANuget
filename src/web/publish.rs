@@ -48,7 +48,7 @@ pub(super) async fn push_package(
         unlisted: false,
     };
     let state = state.clone();
-    detached(async move {
+    let warnings = detached(async move {
         let result = indexing::index_package(
             state.storage.as_ref(),
             state.db.as_ref(),
@@ -71,9 +71,10 @@ pub(super) async fn push_package(
 
         // Optionally prune older versions of this id in this feed
         // (best-effort: never fail the push because of retention).
+        let mut pruned = 0;
         if state.feed.retention.enabled && state.feed.retention.prune_on_push {
             let policy = RetentionPolicy::from(&state.feed.retention);
-            if let Err(e) = retention::prune_package(
+            match retention::prune_package(
                 state.storage.as_ref(),
                 state.db.as_ref(),
                 state.feed(),
@@ -82,14 +83,61 @@ pub(super) async fn push_package(
             )
             .await
             {
-                tracing::error!(id = %result.id, error = %e, "prune-on-push failed");
+                Ok(n) => pruned = n,
+                Err(e) => tracing::error!(id = %result.id, error = %e, "prune-on-push failed"),
             }
         }
-        Ok(())
+        Ok(push_warnings(&state.feed.name, &result, pruned))
     })
     .await?;
 
-    Ok(StatusCode::CREATED.into_response())
+    // NuGet, dotnet and choco print an `X-NuGet-Warning` after the push: a
+    // bare `201` read as "published" when the version still waits for an
+    // approval, carries a policy flag, or took older versions with it.
+    let mut response = StatusCode::CREATED.into_response();
+    for warning in warnings {
+        if let Ok(value) = HeaderValue::from_str(&warning) {
+            response.headers_mut().append("x-nuget-warning", value);
+        }
+    }
+    Ok(response)
+}
+
+/// What a person who pushed `result` to `feed` should know beyond "created".
+fn push_warnings(feed: &str, result: &indexing::IndexResult, pruned: usize) -> Vec<String> {
+    let v = result.version.normalized();
+    let id = &result.id;
+    let mut warnings = Vec::new();
+    if result.pending {
+        warnings.push(format!(
+            "{id} {v} is pending in feed {feed}: clients will not see it until an admin \
+             approves it."
+        ));
+    }
+    if let Some(reason) = &result.flag_reason {
+        // A header value is one line of visible ASCII; the reason may not be.
+        let reason: String = reason
+            .chars()
+            .map(|c| {
+                if c.is_ascii_graphic() || c == ' ' {
+                    c
+                } else {
+                    '?'
+                }
+            })
+            .collect();
+        warnings.push(format!(
+            "{id} {v} was flagged by the license policy of feed {feed}: {reason}"
+        ));
+    }
+    if pruned > 0 {
+        warnings.push(format!(
+            "retention removed {pruned} older version{s} of {id} from feed {feed} \
+             (prune_on_push).",
+            s = if pruned == 1 { "" } else { "s" }
+        ));
+    }
+    warnings
 }
 
 /// The part of a push that a package and a symbol package share: check the

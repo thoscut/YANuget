@@ -89,3 +89,27 @@ async fn a_copy_or_move_is_held_to_the_target_feeds_license_policy() {
         reqwest::StatusCode::NOT_FOUND
     );
 }
+
+/// Two spellings of one version in a selection are one version: the move
+/// goes through once and reports success, instead of failing with `404` on
+/// the second spelling after carrying out the first.
+#[tokio::test]
+async fn a_selection_naming_one_version_twice_moves_it_once() {
+    let server = dev_and_a_strict_stable().await;
+    let resp = admin_bulk(
+        &server,
+        "/dev",
+        "mixed.pkg",
+        ADMIN_KEY,
+        "op=move&target=stable&v=1.0&v=1.0.0",
+    )
+    .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+    assert!(status_of(&server, &flat("stable", "1.0.0"))
+        .await
+        .is_success());
+    assert_eq!(
+        status_of(&server, &flat("dev", "1.0.0")).await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+}

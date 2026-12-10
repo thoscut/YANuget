@@ -813,6 +813,37 @@ async fn gallery_reads_its_query_string_leniently() {
     );
 }
 
+/// The admin area has its own key and stays when the gallery is off: a feed
+/// that requires approval must still be able to approve.
+#[tokio::test]
+async fn the_admin_area_stays_when_the_web_ui_is_off() {
+    let server = spawn_with(|c| {
+        c.enable_web_ui = false;
+        c.admin_api_key = Some(ADMIN_KEY.into());
+    })
+    .await;
+    push_multipart(&server, API_KEY, build_nupkg("Hidden.Pkg", "1.0.0", b"x")).await;
+    let page = server
+        .client
+        .get(server.url("/admin/packages/hidden.pkg"))
+        .basic_auth("admin", Some(ADMIN_KEY))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    let resp = admin_bulk(&server, "", "hidden.pkg", ADMIN_KEY, "op=disable&v=1.0.0").await;
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(
+        status_of(&server, "/v3/package/hidden.pkg/index.json").await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+    // The gallery itself is still gone.
+    assert_eq!(
+        status_of(&server, "/packages/hidden.pkg").await,
+        reqwest::StatusCode::NOT_FOUND
+    );
+}
+
 #[tokio::test]
 async fn web_ui_can_be_disabled() {
     let server = spawn_with(|c| c.enable_web_ui = false).await;
