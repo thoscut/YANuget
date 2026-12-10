@@ -75,7 +75,7 @@ pub struct PackageFile {
     /// Lower-case hex SHA-256 of the content: its blob name and its ETag.
     pub sha256: String,
     pub size: u64,
-    pub uploaded: chrono::DateTime<chrono::Utc>,
+    pub uploaded: jiff::Timestamp,
     pub downloads: u64,
 }
 
@@ -115,11 +115,11 @@ pub struct UploadSession {
     pub received: u64,
     /// The SHA-256 (hex) the finished file must have, if the client said.
     pub expected_sha256: Option<String>,
-    pub expires: chrono::DateTime<chrono::Utc>,
+    pub expires: jiff::Timestamp,
     /// Since when the upload has held the space it has still to receive: its
     /// creation or the end of its last request that brought bytes. `None`
     /// while a request is writing it, which holds that space itself.
-    pub held_since: Option<chrono::DateTime<chrono::Utc>>,
+    pub held_since: Option<jiff::Timestamp>,
 }
 
 /// How many packages of a feed carry one tag.
@@ -411,7 +411,7 @@ pub struct FeedVersion {
     /// When the version entered this feed: pushed, promoted, copied, moved or
     /// mirrored in, or last overwritten. Not `package.published`, which is
     /// global and older for a version promoted later.
-    pub added: chrono::DateTime<chrono::Utc>,
+    pub added: jiff::Timestamp,
 }
 
 /// A version as retention decides about it: the few columns of a
@@ -428,7 +428,7 @@ pub struct RetentionVersion {
     pub pending: bool,
     pub pinned: bool,
     /// As [`FeedVersion::added`].
-    pub added: chrono::DateTime<chrono::Utc>,
+    pub added: jiff::Timestamp,
 }
 
 /// Metadata store for indexed packages.
@@ -791,14 +791,10 @@ pub trait PackageDatabase: Send + Sync {
         &self,
         id: &str,
         received: u64,
-        held_since: Option<chrono::DateTime<chrono::Utc>>,
+        held_since: Option<jiff::Timestamp>,
     ) -> Result<()>;
     /// Set since when upload `id` holds its space; `None` gives it up.
-    async fn set_upload_held(
-        &self,
-        id: &str,
-        since: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<()>;
+    async fn set_upload_held(&self, id: &str, since: Option<jiff::Timestamp>) -> Result<()>;
     async fn delete_upload(&self, id: &str) -> Result<()>;
     /// The bytes the uploads current at `now` have still to receive, over
     /// every feed, counting only those that have held their space since
@@ -806,8 +802,8 @@ pub trait PackageDatabase: Send + Sync {
     /// used yet. One idle for longer holds none until its next request.
     async fn outstanding_upload_bytes(
         &self,
-        now: chrono::DateTime<chrono::Utc>,
-        held_after: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
+        held_after: jiff::Timestamp,
     ) -> Result<u64>;
     /// [`Self::outstanding_upload_bytes`] of the uploads of `feeds`: what
     /// they hold between their requests, for the share of the volume those
@@ -815,16 +811,13 @@ pub trait PackageDatabase: Send + Sync {
     async fn feeds_upload_bytes(
         &self,
         feeds: &[String],
-        now: chrono::DateTime<chrono::Utc>,
-        held_after: chrono::DateTime<chrono::Utc>,
+        now: jiff::Timestamp,
+        held_after: jiff::Timestamp,
     ) -> Result<u64>;
     /// How many uploads of `feed` are current (not expired) at `now`.
-    async fn open_uploads(&self, feed: &str, now: chrono::DateTime<chrono::Utc>) -> Result<u64>;
+    async fn open_uploads(&self, feed: &str, now: jiff::Timestamp) -> Result<u64>;
     /// Uploads whose expiry has passed at `now`.
-    async fn expired_uploads(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<Vec<UploadSession>>;
+    async fn expired_uploads(&self, now: jiff::Timestamp) -> Result<Vec<UploadSession>>;
 
     // --- symbols (global; keyed by SSQP signature) ---
 
@@ -1006,7 +999,7 @@ mod tests {
             name: name.into(),
             sha256: sha256.into(),
             size: 1,
-            uploaded: chrono::Utc::now(),
+            uploaded: jiff::Timestamp::now(),
             downloads: 0,
         }
     }

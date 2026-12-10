@@ -81,7 +81,7 @@ pub fn stats_page(
                 ))),
                 id = escape_html(&p.id),
                 dv = escape_html(&p.normalized_version()),
-                when = escape_html(&p.published.format("%Y-%m-%d").to_string()),
+                when = escape_html(&p.published.strftime("%Y-%m-%d").to_string()),
             );
         }
         out.push_str("</ul>");

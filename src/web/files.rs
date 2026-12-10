@@ -7,7 +7,7 @@
 use axum::body::Body;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio_util::io::ReaderStream;
@@ -52,7 +52,7 @@ pub struct FileMeta<'a> {
     pub cache: CachePolicy,
     /// When the file was published. Served as `Last-Modified`, which BITS
     /// compares between the requests of one transfer to notice a changed file.
-    pub last_modified: Option<DateTime<Utc>>,
+    pub last_modified: Option<Timestamp>,
     /// The base64 SHA-256 of the whole file, served as `Repr-Digest`
     /// (RFC 9530) so a client can check what it assembled from ranges.
     pub sha256_base64: Option<&'a str>,
@@ -238,8 +238,8 @@ fn parse_range(headers: &HeaderMap, total: u64) -> RangeResult {
 }
 
 /// An IMF-fixdate (`Sun, 06 Nov 1994 08:49:37 GMT`), the form HTTP dates take.
-fn http_date(when: DateTime<Utc>) -> String {
-    when.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+fn http_date(when: Timestamp) -> String {
+    when.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
 /// Whether a `Range` may be honoured given the request's `If-Range`.
@@ -465,11 +465,7 @@ mod tests {
 
     #[test]
     fn if_range_honours_only_the_current_file() {
-        let date = http_date(
-            DateTime::parse_from_rfc3339("2026-09-24T10:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
-        );
+        let date = http_date("2026-09-24T10:00:00Z".parse::<Timestamp>().unwrap());
         assert_eq!(date, "Thu, 24 Sep 2026 10:00:00 GMT");
         let with = |v: &str| {
             let mut h = HeaderMap::new();

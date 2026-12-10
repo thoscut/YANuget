@@ -221,8 +221,8 @@ impl SpaceGuard {
         }
         let resumable = match &self.resumable {
             Some(db) => {
-                let now = chrono::Utc::now();
-                let hold = chrono::Duration::from_std(RESUMABLE_HOLD).unwrap_or_default();
+                let now = jiff::Timestamp::now();
+                let hold = jiff::SignedDuration::try_from(RESUMABLE_HOLD).unwrap_or_default();
                 db.outstanding_upload_bytes(now, now - hold).await?
             }
             None => 0,
@@ -608,7 +608,7 @@ mod tests {
         use crate::database::{SqliteDatabase, UploadSession};
         let db = Arc::new(SqliteDatabase::in_memory().await.unwrap());
         let space = fixed(1, 1000).with_resumable(db.clone());
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let mut upload = UploadSession {
             id: "up".into(),
             feed: "default".into(),
@@ -618,7 +618,7 @@ mod tests {
             length: 900,
             received: 0,
             expected_sha256: None,
-            expires: now + chrono::Duration::hours(72),
+            expires: now + jiff::SignedDuration::from_hours(72),
             held_since: Some(now),
         };
         db.create_upload(&upload).await.unwrap();
@@ -631,7 +631,7 @@ mod tests {
 
         // Idle for longer than the hold, it holds nothing.
         db.delete_upload("up").await.unwrap();
-        upload.held_since = Some(now - chrono::Duration::from_std(RESUMABLE_HOLD).unwrap() * 2);
+        upload.held_since = Some(now - jiff::SignedDuration::try_from(RESUMABLE_HOLD).unwrap() * 2);
         db.create_upload(&upload).await.unwrap();
         assert!(space.admit(Some(500)).await.is_ok());
     }

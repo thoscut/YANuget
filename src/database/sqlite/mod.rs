@@ -35,7 +35,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
 };
@@ -542,12 +542,12 @@ impl PackageDatabase for SqliteDatabase {
         &self,
         id: &str,
         received: u64,
-        held_since: Option<DateTime<Utc>>,
+        held_since: Option<Timestamp>,
     ) -> Result<()> {
         uploads::set_upload_received(self, id, received, held_since).await
     }
 
-    async fn set_upload_held(&self, id: &str, since: Option<DateTime<Utc>>) -> Result<()> {
+    async fn set_upload_held(&self, id: &str, since: Option<Timestamp>) -> Result<()> {
         uploads::set_upload_held(self, id, since).await
     }
 
@@ -555,28 +555,24 @@ impl PackageDatabase for SqliteDatabase {
         uploads::delete_upload(self, id).await
     }
 
-    async fn outstanding_upload_bytes(
-        &self,
-        now: DateTime<Utc>,
-        held_after: DateTime<Utc>,
-    ) -> Result<u64> {
+    async fn outstanding_upload_bytes(&self, now: Timestamp, held_after: Timestamp) -> Result<u64> {
         uploads::outstanding_upload_bytes(self, now, held_after).await
     }
 
     async fn feeds_upload_bytes(
         &self,
         feeds: &[String],
-        now: DateTime<Utc>,
-        held_after: DateTime<Utc>,
+        now: Timestamp,
+        held_after: Timestamp,
     ) -> Result<u64> {
         uploads::feeds_upload_bytes(self, feeds, now, held_after).await
     }
 
-    async fn open_uploads(&self, feed: &str, now: DateTime<Utc>) -> Result<u64> {
+    async fn open_uploads(&self, feed: &str, now: Timestamp) -> Result<u64> {
         uploads::open_uploads(self, feed, now).await
     }
 
-    async fn expired_uploads(&self, now: DateTime<Utc>) -> Result<Vec<UploadSession>> {
+    async fn expired_uploads(&self, now: Timestamp) -> Result<Vec<UploadSession>> {
         uploads::expired_uploads(self, now).await
     }
 
@@ -696,9 +692,8 @@ fn is_unique_violation(e: &sqlx::Error) -> bool {
 }
 
 /// Read an RFC 3339 timestamp column.
-fn parse_time(raw: &str, what: &str) -> Result<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|t| t.with_timezone(&Utc))
+fn parse_time(raw: &str, what: &str) -> Result<Timestamp> {
+    raw.parse::<Timestamp>()
         .map_err(|e| Error::Other(anyhow::anyhow!("bad {what} timestamp: {e}")))
 }
 
@@ -710,7 +705,7 @@ pub(crate) mod test_support {
     pub use crate::error::Error;
     pub use crate::models::{Package, PackageType};
     pub use crate::version::NuGetVersion;
-    pub use chrono::Utc;
+    pub use jiff::Timestamp;
 
     pub const FEED: &str = "default";
 
@@ -742,7 +737,7 @@ pub(crate) mod test_support {
             package_size: 25_000_000_000, // 25 GB — exercises i64 sizing
             package_hash: "aGFzaA==".into(),
             package_hash_algorithm: "SHA512".into(),
-            published: Utc::now(),
+            published: Timestamp::now(),
             downloads: 0,
             package_types: vec![],
             dependencies: vec![],

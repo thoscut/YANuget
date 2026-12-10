@@ -1,6 +1,7 @@
 //! A feed's own state for a version: `feed_packages`.
 
-use chrono::Utc;
+use crate::time::ToRfc3339;
+use jiff::Timestamp;
 use sqlx::{Row, SqliteConnection};
 
 use crate::database::{canonical_id, Membership, MembershipChange, StoredFeed};
@@ -333,7 +334,7 @@ pub(super) async fn insert_membership(conn: &mut SqliteConnection, m: &Membershi
     .bind(i64::from(m.pending))
     .bind(i64::from(m.flagged))
     .bind(&m.flag_reason)
-    .bind(Utc::now().to_rfc3339())
+    .bind(Timestamp::now().to_rfc3339())
     .bind(i64::from(m.pinned))
     .bind(i64::from(m.listing_set))
     .execute(&mut *conn)
@@ -709,7 +710,7 @@ mod tests {
             length: 1,
             received: 0,
             expected_sha256: None,
-            expires: Utc::now(),
+            expires: Timestamp::now(),
             held_since: None,
         })
         .await

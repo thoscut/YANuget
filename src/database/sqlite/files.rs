@@ -1,5 +1,6 @@
 //! Files attached to versions: `package_files`.
 
+use crate::time::ToRfc3339;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 

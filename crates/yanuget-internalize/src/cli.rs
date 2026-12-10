@@ -241,7 +241,7 @@ async fn sync(config_path: Option<&str>, dry_run: bool) -> anyhow::Result<Outcom
     };
     let options = sync::Options {
         dry_run,
-        now: chrono::Utc::now(),
+        now: jiff::Timestamp::now(),
     };
     let mut save = |s: &State| s.save(state_file);
     let result = sync::sync(
@@ -262,7 +262,7 @@ async fn sync(config_path: Option<&str>, dry_run: bool) -> anyhow::Result<Outcom
     };
     if !dry_run {
         if let Some(path) = &config.sync.metrics_file {
-            let text = sync::metrics(&state, outcome, chrono::Utc::now());
+            let text = sync::metrics(&state, outcome, jiff::Timestamp::now());
             if let Err(e) = sync::write_atomic(path, text.as_bytes()) {
                 tracing::error!(path = %path.display(), "cannot write the metrics: {e}");
             }

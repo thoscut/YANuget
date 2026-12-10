@@ -41,7 +41,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use yanuget_pkg::report::{Report, Status};
 use yanuget_pkg::{NuGetVersion, VersionRange};
@@ -274,10 +274,8 @@ impl Entry {
         (self.id.to_ascii_lowercase(), self.version.clone())
     }
 
-    fn since(&self) -> Option<DateTime<Utc>> {
-        DateTime::parse_from_rfc3339(&self.since)
-            .ok()
-            .map(|t| t.with_timezone(&Utc))
+    fn since(&self) -> Option<Timestamp> {
+        self.since.parse().ok()
     }
 }
 
@@ -357,7 +355,7 @@ impl State {
     }
 
     /// The pending version that has waited longest, and since when.
-    pub fn oldest_pending(&self) -> Option<(&Entry, DateTime<Utc>)> {
+    pub fn oldest_pending(&self) -> Option<(&Entry, Timestamp)> {
         self.by_key
             .values()
             .filter(|e| e.status == SyncStatus::Pending)
@@ -460,7 +458,7 @@ pub trait Internalize: Sync {
 pub struct Options {
     /// Find what is new and say what would happen; change nothing.
     pub dry_run: bool,
-    pub now: DateTime<Utc>,
+    pub now: Timestamp,
 }
 
 /// What a sync did about one watch entry.
@@ -565,7 +563,7 @@ pub async fn sync(
     options: &Options,
     save: &mut (dyn FnMut(&State) -> std::io::Result<()> + Send),
 ) -> Result<Summary, SyncError> {
-    let now = options.now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let now = options.now.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let fingerprint = overrides.fingerprint();
     let mut summary = Summary::default();
     let mut unreadable = false;
@@ -833,7 +831,7 @@ fn prune(state: &mut State, watch: &WatchList, overrides: &Overrides) {
 /// The metrics of a sync in the Prometheus text format, for node_exporter's
 /// textfile collector: when it ended, how it ended, the versions per status
 /// and how long the oldest pending one has waited.
-pub fn metrics(state: &State, outcome: Outcome, now: DateTime<Utc>) -> String {
+pub fn metrics(state: &State, outcome: Outcome, now: Timestamp) -> String {
     let mut text = String::new();
     let mut section = |name: &str, help: &str, samples: Vec<(String, String)>| {
         let _ = writeln!(text, "# HELP {name} {help}");
@@ -845,7 +843,7 @@ pub fn metrics(state: &State, outcome: Outcome, now: DateTime<Utc>) -> String {
     section(
         "yanuget_internalize_sync_last_run_timestamp_seconds",
         "When the last sync ended, as a Unix time.",
-        vec![(String::new(), now.timestamp().to_string())],
+        vec![(String::new(), now.as_second().to_string())],
     );
     section(
         "yanuget_internalize_sync_outcome",
@@ -871,7 +869,7 @@ pub fn metrics(state: &State, outcome: Outcome, now: DateTime<Utc>) -> String {
     );
     let waited = state
         .oldest_pending()
-        .map_or(0, |(_, since)| (now - since).num_seconds().max(0));
+        .map_or(0, |(_, since)| now.duration_since(since).as_secs().max(0));
     section(
         "yanuget_internalize_sync_oldest_pending_seconds",
         "How long the oldest pending version has waited for approval; 0 when none waits.",

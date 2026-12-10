@@ -419,7 +419,7 @@ impl AppState {
         if !self.space.enforced() || percent == 0 || percent >= 100 {
             return Ok(None);
         }
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let cutoff = super::hosted::hold_cutoff();
         // One query for the whole group, however large: this runs for every
         // upload, and a tus creation runs it under `CREATING` (`PERF-23`).

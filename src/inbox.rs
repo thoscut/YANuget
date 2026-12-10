@@ -29,6 +29,7 @@
 //! the store, so writing to it later through a handle still open changes
 //! nothing.
 
+use crate::time::ToRfc3339;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
@@ -351,7 +352,7 @@ fn write_report(dir: &dir::InboxDir, report: &str, e: &Error) {
     };
     let text = format!(
         "{}: not imported: {why}\nRemove this file to try again.\n",
-        chrono::Utc::now().to_rfc3339()
+        jiff::Timestamp::now().to_rfc3339()
     );
     let written = dir
         .create_new(report)

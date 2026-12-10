@@ -22,7 +22,7 @@
 //! deleted every approved version, and rejecting the builds then left nothing;
 //! disabling a broken newest version did the same by accident.
 
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::config::{id_has_prefix, RetentionConfig};
 use crate::database::{canonical_id, FeedVersion, PackageDatabase, RetentionVersion};
@@ -118,7 +118,7 @@ pub struct Candidate<'a> {
     /// they are hidden from search, not withdrawn.
     pub servable: bool,
     /// When it entered the feed; the age limit counts from here.
-    pub added: DateTime<Utc>,
+    pub added: Timestamp,
 }
 
 impl<'a> Candidate<'a> {
@@ -143,7 +143,7 @@ impl<'a> Candidate<'a> {
 pub fn prune_plan(
     versions: &[Candidate<'_>],
     policy: &RetentionPolicy,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<Pruned> {
     if versions.is_empty() || !policy.has_limits() {
         return Vec::new();
@@ -177,7 +177,7 @@ pub fn prune_plan(
     stable.sort_by(|a, b| b.version.cmp(a.version));
     prerelease.sort_by(|a, b| b.version.cmp(a.version));
 
-    // `Duration::days` panics outside its representable range, and a `u64` day
+    // `Timestamp - SignedDuration` panics outside its representable range, and a `u64` day
     // count from configuration can easily exceed it — so build the cutoff with
     // checked arithmetic. An unrepresentably distant cutoff means "never too
     // old", which is the safe reading: it prunes nothing rather than, via a
@@ -185,8 +185,8 @@ pub fn prune_plan(
     let cutoff = policy
         .max_age_days
         .and_then(|d| i64::try_from(d).ok())
-        .and_then(Duration::try_days)
-        .and_then(|d| now.checked_sub_signed(d));
+        .and_then(|d| d.checked_mul(24 * 3600))
+        .and_then(|secs| now.checked_sub(SignedDuration::from_secs(secs)).ok());
 
     let mut prune = Vec::new();
     for (channel, keep, is_pre) in [
@@ -221,7 +221,7 @@ pub fn prune_plan(
 pub fn versions_to_prune(
     packages: &[Package],
     policy: &RetentionPolicy,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<NuGetVersion> {
     let versions: Vec<Candidate<'_>> = packages.iter().map(Candidate::ranked).collect();
     prune_plan(&versions, policy, now)
@@ -232,11 +232,7 @@ pub fn versions_to_prune(
 
 /// [`prune_plan`] over a feed's versions of one package, with their pins,
 /// their pending and disabled states, and when each was added to the feed.
-pub fn plan_for(
-    versions: &[FeedVersion],
-    policy: &RetentionPolicy,
-    now: DateTime<Utc>,
-) -> Vec<Pruned> {
+pub fn plan_for(versions: &[FeedVersion], policy: &RetentionPolicy, now: Timestamp) -> Vec<Pruned> {
     let candidates: Vec<Candidate<'_>> = versions.iter().map(candidate).collect();
     prune_plan(&candidates, policy, now)
 }
@@ -257,7 +253,7 @@ fn candidate(v: &FeedVersion) -> Candidate<'_> {
 pub fn plan_for_rows(
     versions: &[RetentionVersion],
     policy: &RetentionPolicy,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Vec<Pruned> {
     let candidates: Vec<Candidate<'_>> = versions
         .iter()
@@ -649,7 +645,7 @@ async fn prune_rows(
     stop: &(dyn Fn() -> bool + Sync),
     outcome: &mut Outcome,
 ) {
-    for planned in plan_for_rows(versions, policy, Utc::now()) {
+    for planned in plan_for_rows(versions, policy, Timestamp::now()) {
         if stop() {
             break;
         }
@@ -727,7 +723,7 @@ pub struct Planned {
     pub id: String,
     pub version: NuGetVersion,
     /// When it was added to the feed.
-    pub added: DateTime<Utc>,
+    pub added: Timestamp,
     pub reason: PruneReason,
     /// Bytes deleting it frees: its size when no other feed holds it, else 0.
     pub frees: u64,
@@ -781,7 +777,7 @@ pub async fn preview(
     db: &dyn PackageDatabase,
     feed: &str,
     policy: &RetentionPolicy,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Preview> {
     let mut out = Preview::default();
     let ids = db.all_package_ids(feed).await?;
@@ -860,7 +856,7 @@ pub enum Trigger {
 /// The report of a finished cleanup.
 #[derive(Debug, Clone, Copy)]
 pub struct Report {
-    pub finished: DateTime<Utc>,
+    pub finished: Timestamp,
     pub trigger: Trigger,
     pub outcome: Outcome,
 }
@@ -886,7 +882,7 @@ impl RetentionState {
 
     fn record(&self, trigger: Trigger, outcome: Outcome) {
         *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some(Report {
-            finished: Utc::now(),
+            finished: Timestamp::now(),
             trigger,
             outcome,
         });
@@ -925,7 +921,7 @@ impl RetentionState {
         let Ok(_running) = self.running.try_lock() else {
             return Ok(None);
         };
-        let plan = preview(db, feed, policy, Utc::now()).await?;
+        let plan = preview(db, feed, policy, Timestamp::now()).await?;
         if plan.fingerprint() != fingerprint {
             return Ok(Some(Err(plan)));
         }
@@ -938,10 +934,9 @@ impl RetentionState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     fn pkg(version: &str, days_old: i64) -> Package {
-        let published = Utc::now() - Duration::days(days_old);
+        let published = Timestamp::now() - SignedDuration::from_hours(24 * days_old);
         Package {
             id: "Pkg".into(),
             version: NuGetVersion::parse(version).unwrap(),
@@ -989,7 +984,7 @@ mod tests {
                 ..Default::default()
             };
             assert!(
-                versions_to_prune(&packages, &policy, Utc::now()).is_empty(),
+                versions_to_prune(&packages, &policy, Timestamp::now()).is_empty(),
                 "max_age_days = {days} pruned versions"
             );
         }
@@ -1000,7 +995,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            names(versions_to_prune(&packages, &policy, Utc::now())),
+            names(versions_to_prune(&packages, &policy, Timestamp::now())),
             vec!["1.0.0".to_string()],
             "the 5000-day-old 1.0.0 should be pruned; 2.0.0 is the protected newest"
         );
@@ -1035,7 +1030,7 @@ mod tests {
                     ..Candidate::ranked(p)
                 })
                 .collect();
-            plan_names(&prune_plan(&versions, &policy, Utc::now()))
+            plan_names(&prune_plan(&versions, &policy, Timestamp::now()))
         };
         assert_eq!(with_pins(&[]), vec!["1.0.0", "2.0.0"]);
         // 3.0.0 pinned: it stays, and the newest two *unpinned* stay with it.
@@ -1057,7 +1052,7 @@ mod tests {
                 ..Candidate::ranked(p)
             })
             .collect();
-        let plan = prune_plan(&versions, &policy, Utc::now());
+        let plan = prune_plan(&versions, &policy, Timestamp::now());
         // 3.0.0 is the protected newest, 1.0.0 is pinned: only 2.0.0 goes.
         assert_eq!(plan_names(&plan), vec!["2.0.0"]);
         assert_eq!(
@@ -1090,7 +1085,7 @@ mod tests {
             keep_latest_prerelease: Some(1),
             ..Default::default()
         };
-        let plan = prune_plan(&versions, &policy, Utc::now());
+        let plan = prune_plan(&versions, &policy, Timestamp::now());
         assert_eq!(plan_names(&plan), vec!["1.0.0-rc.1"]);
         assert_eq!(plan[0].reason.beyond_newest, Some((1, true)));
     }
@@ -1100,7 +1095,7 @@ mod tests {
         let planned = |id: &str, v: &str| Planned {
             id: id.into(),
             version: NuGetVersion::parse(v).unwrap(),
-            added: Utc::now(),
+            added: Timestamp::now(),
             reason: PruneReason {
                 beyond_newest: Some((1, false)),
                 older_than_days: None,
@@ -1128,7 +1123,7 @@ mod tests {
     #[test]
     fn no_limits_prunes_nothing() {
         let packages = vec![pkg("1.0.0", 0), pkg("2.0.0", 0)];
-        let out = versions_to_prune(&packages, &RetentionPolicy::default(), Utc::now());
+        let out = versions_to_prune(&packages, &RetentionPolicy::default(), Timestamp::now());
         assert!(out.is_empty());
     }
 
@@ -1146,7 +1141,7 @@ mod tests {
         };
         // Keep 2.0.0 and 1.2.0; prune 1.1.0 and 1.0.0.
         assert_eq!(
-            names(versions_to_prune(&packages, &policy, Utc::now())),
+            names(versions_to_prune(&packages, &policy, Timestamp::now())),
             vec!["1.0.0", "1.1.0"]
         );
     }
@@ -1163,7 +1158,7 @@ mod tests {
         // The id is "Pkg": a matching prefix, in any case, keeps it all.
         for prefixes in [&["pkg"][..], &["Other", "PK"][..], &["Pkg."][..]] {
             assert!(
-                versions_to_prune(&packages, &policy(prefixes), Utc::now()).is_empty(),
+                versions_to_prune(&packages, &policy(prefixes), Timestamp::now()).is_empty(),
                 "{prefixes:?}"
             );
         }
@@ -1172,7 +1167,7 @@ mod tests {
             names(versions_to_prune(
                 &packages,
                 &policy(&["Pkg.Extra", "Other"]),
-                Utc::now()
+                Timestamp::now()
             )),
             vec!["1.0.0", "1.1.0"]
         );
@@ -1193,7 +1188,7 @@ mod tests {
         };
         // Keep newest stable (2.0.0) and newest prerelease (3.0.0-rc.2).
         assert_eq!(
-            names(versions_to_prune(&packages, &policy, Utc::now())),
+            names(versions_to_prune(&packages, &policy, Timestamp::now())),
             vec!["1.0.0", "3.0.0-rc.1"]
         );
     }
@@ -1208,7 +1203,7 @@ mod tests {
         // 1.0.0 is old → pruned. 2.0.0 is old but... not protected (3.0.0 is
         // the newest stable). So both old ones go.
         assert_eq!(
-            names(versions_to_prune(&packages, &policy, Utc::now())),
+            names(versions_to_prune(&packages, &policy, Timestamp::now())),
             vec!["1.0.0", "2.0.0"]
         );
     }
@@ -1221,7 +1216,7 @@ mod tests {
             max_age_days: Some(1),
             ..Default::default()
         };
-        assert!(versions_to_prune(&packages, &policy, Utc::now()).is_empty());
+        assert!(versions_to_prune(&packages, &policy, Timestamp::now()).is_empty());
     }
 
     #[test]
@@ -1233,23 +1228,23 @@ mod tests {
         };
         // Both exceed the count cap of 0, but the newest (1.0.0-b) is protected.
         assert_eq!(
-            names(versions_to_prune(&packages, &policy, Utc::now())),
+            names(versions_to_prune(&packages, &policy, Timestamp::now())),
             vec!["1.0.0-a"]
         );
     }
 
     #[test]
     fn age_uses_injected_now() {
-        let base = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+        let base = "2020-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
         let mut old = pkg("1.0.0", 0);
         old.published = base;
         let mut new = pkg("2.0.0", 0);
-        new.published = base + Duration::days(40);
+        new.published = base + SignedDuration::from_hours(24 * 40);
         let policy = RetentionPolicy {
             max_age_days: Some(30),
             ..Default::default()
         };
-        let now = base + Duration::days(50);
+        let now = base + SignedDuration::from_hours(24 * 50);
         // 1.0.0 is 50 days old (> 30) and not protected (2.0.0 is newest).
         assert_eq!(
             names(versions_to_prune(&[old, new], &policy, now)),
@@ -1259,24 +1254,24 @@ mod tests {
 
     #[test]
     fn age_counts_from_when_the_version_entered_the_feed() {
-        let base = Utc.with_ymd_and_hms(2020, 1, 1, 0, 0, 0).unwrap();
+        let base = "2020-01-01T00:00:00Z".parse::<Timestamp>().unwrap();
         let in_feed = |version: &str, published: i64, added: i64| {
             let mut p = pkg(version, 0);
-            p.published = base + Duration::days(published);
+            p.published = base + SignedDuration::from_hours(24 * published);
             FeedVersion {
                 package: p,
                 pending: false,
                 flagged: false,
                 flag_reason: None,
                 pinned: false,
-                added: base + Duration::days(added),
+                added: base + SignedDuration::from_hours(24 * added),
             }
         };
         let policy = RetentionPolicy {
             max_age_days: Some(30),
             ..Default::default()
         };
-        let now = base + Duration::days(110);
+        let now = base + SignedDuration::from_hours(24 * 110);
         // 1.0.0 was published 110 days ago but promoted here 10 days ago;
         // 1.1.0 has been here since day 0. 2.0.0 is the protected newest.
         let versions = [
@@ -1458,7 +1453,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            plan_names(&prune_plan(&versions, &policy, Utc::now())),
+            plan_names(&prune_plan(&versions, &policy, Timestamp::now())),
             vec!["1.0.0"]
         );
         // With nothing servable there is nothing to rank or prune.
@@ -1469,7 +1464,7 @@ mod tests {
                 ..Candidate::ranked(p)
             })
             .collect();
-        assert!(prune_plan(&withheld, &policy, Utc::now()).is_empty());
+        assert!(prune_plan(&withheld, &policy, Timestamp::now()).is_empty());
     }
 
     #[tokio::test]
@@ -1521,7 +1516,7 @@ mod tests {
             keep_latest_stable: Some(1),
             ..Default::default()
         };
-        let plan = preview(&db, FEED, &policy, Utc::now()).await.unwrap();
+        let plan = preview(&db, FEED, &policy, Timestamp::now()).await.unwrap();
         assert_eq!(plan.planned.len(), 2);
         // Each version is stored in no other feed, so deleting it frees it.
         assert!(plan.planned.iter().all(|p| p.frees == 1));
@@ -1554,7 +1549,7 @@ mod tests {
             max_age_days: Some(30),
             ..Default::default()
         };
-        let now = Utc::now() + Duration::days(1);
+        let now = Timestamp::now() + SignedDuration::from_hours(24);
         assert!(preview(&db, "prod", &policy, now)
             .await
             .unwrap()
@@ -1562,7 +1557,7 @@ mod tests {
             .is_empty());
         assert_eq!(prune_all(&storage, &db, "prod", &policy).await.unwrap(), 0);
         // A month on it is old in prod too.
-        let later = Utc::now() + Duration::days(31);
+        let later = Timestamp::now() + SignedDuration::from_hours(24 * 31);
         let plan = preview(&db, "prod", &policy, later).await.unwrap();
         assert_eq!(plan.planned.len(), 1);
         assert_eq!(plan.planned[0].version.normalized(), "1.0.0");
@@ -1579,7 +1574,7 @@ mod tests {
             keep_latest_stable: Some(1),
             ..Default::default()
         };
-        let plan = preview(&db, FEED, &policy, Utc::now()).await.unwrap();
+        let plan = preview(&db, FEED, &policy, Timestamp::now()).await.unwrap();
         assert_eq!(plan.planned.len(), 1);
         assert_eq!(plan.planned[0].frees, 0);
     }
@@ -1628,7 +1623,7 @@ mod tests {
             name: "kept.wim".into(),
             sha256: kept.clone(),
             size: 64,
-            uploaded: Utc::now(),
+            uploaded: Timestamp::now(),
             downloads: 0,
         })
         .await
@@ -1672,7 +1667,7 @@ mod tests {
             name: "image.wim".into(),
             sha256: sha.clone(),
             size: 9,
-            uploaded: Utc::now(),
+            uploaded: Timestamp::now(),
             downloads: 0,
         })
         .await
@@ -1701,7 +1696,7 @@ mod tests {
             name: "in-use.wim".into(),
             sha256: sha.clone(),
             size: 6,
-            uploaded: Utc::now(),
+            uploaded: Timestamp::now(),
             downloads: 0,
         })
         .await
