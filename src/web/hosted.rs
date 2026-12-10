@@ -22,6 +22,7 @@
 //! feed left open for package pushes does not accept multi-gigabyte files from
 //! anyone who can reach it.
 
+use crate::time::ToRfc3339;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
@@ -30,8 +31,8 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use base64::Engine;
-use chrono::Utc;
 use futures::StreamExt;
+use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
@@ -555,7 +556,7 @@ async fn attach_locked(
         name: name.to_string(),
         sha256: sha256.to_string(),
         size,
-        uploaded: Utc::now(),
+        uploaded: Timestamp::now(),
         downloads: 0,
     };
     if let Err(e) = db.add_file(&file).await {
@@ -836,8 +837,8 @@ fn parse_metadata(raw: &str) -> Result<HashMap<String, String>> {
     Ok(out)
 }
 
-fn http_date(when: chrono::DateTime<Utc>) -> String {
-    when.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+fn http_date(when: jiff::Timestamp) -> String {
+    when.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
 
 /// `OPTIONS …/uploads`: what this server supports.
@@ -898,7 +899,13 @@ pub(super) async fn tus_create(
     static CREATING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _creating = CREATING.lock().await;
     let limit = state.config.files.max_open_uploads;
-    if limit > 0 && state.db.open_uploads(state.feed(), Utc::now()).await? >= limit {
+    if limit > 0
+        && state
+            .db
+            .open_uploads(state.feed(), Timestamp::now())
+            .await?
+            >= limit
+    {
         return Err(Error::TooManyUploads(format!(
             "this feed already has {limit} unfinished resumable uploads (max_open_uploads); \
              finish or delete one, or wait for one to expire"
@@ -911,8 +918,10 @@ pub(super) async fn tus_create(
 
     let upload = uuid::Uuid::new_v4().simple().to_string();
     tokio::fs::File::create(part_path(&state, &upload)).await?;
-    let expires = Utc::now()
-        + chrono::Duration::hours(state.config.files.upload_expiry_hours.min(24 * 365) as i64);
+    let expires = Timestamp::now()
+        + jiff::SignedDuration::from_hours(
+            state.config.files.upload_expiry_hours.min(24 * 365) as i64
+        );
     state
         .db
         .create_upload(&UploadSession {
@@ -925,7 +934,7 @@ pub(super) async fn tus_create(
             received: 0,
             expected_sha256: expected,
             expires,
-            held_since: Some(Utc::now()),
+            held_since: Some(Timestamp::now()),
         })
         .await?;
     let location = state.url_builder(&headers).upload(&upload);
@@ -938,8 +947,9 @@ pub(super) async fn tus_create(
 
 /// How far back an upload's hold on its space reaches: one that has held
 /// since before this holds nothing any more.
-pub(super) fn hold_cutoff() -> chrono::DateTime<Utc> {
-    Utc::now() - chrono::Duration::from_std(crate::space::RESUMABLE_HOLD).unwrap_or_default()
+pub(super) fn hold_cutoff() -> jiff::Timestamp {
+    Timestamp::now()
+        - jiff::SignedDuration::try_from(crate::space::RESUMABLE_HOLD).unwrap_or_default()
 }
 
 /// The hold an upload of `length` bytes has after a request that brought
@@ -957,12 +967,12 @@ pub(super) fn hold_cutoff() -> chrono::DateTime<Utc> {
 ///
 /// [`RESUMABLE_HOLD`]: crate::space::RESUMABLE_HOLD
 fn renewed_hold(
-    held_since: Option<chrono::DateTime<Utc>>,
+    held_since: Option<jiff::Timestamp>,
     written: u64,
     length: u64,
     expiry: std::time::Duration,
-    now: chrono::DateTime<Utc>,
-) -> Option<chrono::DateTime<Utc>> {
+    now: jiff::Timestamp,
+) -> Option<jiff::Timestamp> {
     if written == 0 {
         return held_since;
     }
@@ -971,15 +981,15 @@ fn renewed_hold(
     let pace = length.div_ceil(periods).max(1);
     let hold_ms = hold.as_millis();
     let bought = (u128::from(written) * hold_ms / u128::from(pace)).min(hold_ms) as i64;
-    let lapsed = now - chrono::Duration::milliseconds(hold_ms as i64);
+    let lapsed = now - jiff::SignedDuration::from_millis(hold_ms as i64);
     let from = held_since.filter(|t| *t >= lapsed).unwrap_or(lapsed);
-    Some((from + chrono::Duration::milliseconds(bought)).min(now))
+    Some((from + jiff::SignedDuration::from_millis(bought)).min(now))
 }
 
 /// The upload `upload` of this feed, still current.
 async fn session(state: &AppState, upload: &str) -> Result<UploadSession> {
     match state.db.get_upload(upload).await? {
-        Some(s) if s.feed == state.feed() && s.expires > Utc::now() => Ok(s),
+        Some(s) if s.feed == state.feed() && s.expires > Timestamp::now() => Ok(s),
         _ => Err(Error::PackageNotFound),
     }
 }
@@ -1150,7 +1160,7 @@ pub(super) async fn tus_patch(
     // holds nothing until its next request, which is admitted afresh.
     let expiry =
         std::time::Duration::from_secs(state.config.files.upload_expiry_hours.min(24 * 365) * 3600);
-    let held_since = renewed_hold(s.held_since, written, s.length, expiry, Utc::now());
+    let held_since = renewed_hold(s.held_since, written, s.length, expiry, Timestamp::now());
     let recorded = state
         .db
         .set_upload_received(&upload, received, held_since)
@@ -1279,7 +1289,7 @@ pub async fn sweep_expired_uploads(
     db: &dyn crate::database::PackageDatabase,
     temp_dir: &std::path::Path,
 ) -> usize {
-    let expired = match db.expired_uploads(Utc::now()).await {
+    let expired = match db.expired_uploads(Timestamp::now()).await {
         Ok(e) => e,
         Err(e) => {
             tracing::warn!(error = %e, "could not list expired uploads");
@@ -1328,8 +1338,8 @@ mod tests {
 
     #[test]
     fn a_hold_is_bought_with_bytes_at_the_uploads_pace() {
-        let now = Utc::now();
-        let hour = chrono::Duration::hours(1);
+        let now = Timestamp::now();
+        let hour = jiff::SignedDuration::from_hours(1);
         let expiry = std::time::Duration::from_secs(72 * 3600);
         // 72 hold periods: 1000 bytes an hour arrive in time.
         let length = 72_000;
@@ -1345,14 +1355,14 @@ mod tests {
         // Half of it buys half an hour on top of what was left.
         assert_eq!(renew(Some(now - hour * 3 / 4), 500), Some(now - hour / 4));
         // A byte buys a few seconds: a byte an hour lets the hold run out.
-        let trickled = renew(Some(now - hour + chrono::Duration::minutes(1)), 1).unwrap();
+        let trickled = renew(Some(now - hour + jiff::SignedDuration::from_mins(1)), 1).unwrap();
         assert!(
-            trickled < now - hour + chrono::Duration::minutes(2),
+            trickled < now - hour + jiff::SignedDuration::from_mins(2),
             "{trickled}"
         );
         // A hold that ran out starts again from nothing, not from where it was.
         let lapsed = renew(Some(now - hour * 5), 1).unwrap();
-        assert!(lapsed < hold_cutoff_at(now) + chrono::Duration::seconds(5));
+        assert!(lapsed < hold_cutoff_at(now) + jiff::SignedDuration::from_secs(5));
         assert!(lapsed >= hold_cutoff_at(now));
         // An upload too small to split still renews in full.
         assert_eq!(renewed_hold(None, 1, 1, expiry, now), Some(now));
@@ -1362,8 +1372,8 @@ mod tests {
         );
     }
 
-    fn hold_cutoff_at(now: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
-        now - chrono::Duration::from_std(crate::space::RESUMABLE_HOLD).unwrap()
+    fn hold_cutoff_at(now: jiff::Timestamp) -> jiff::Timestamp {
+        now - jiff::SignedDuration::try_from(crate::space::RESUMABLE_HOLD).unwrap()
     }
 
     #[test]

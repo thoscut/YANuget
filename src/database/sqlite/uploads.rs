@@ -1,6 +1,7 @@
 //! Resumable uploads in progress: `uploads`.
 
-use chrono::{DateTime, Utc};
+use crate::time::ToRfc3339;
+use jiff::Timestamp;
 use sqlx::sqlite::SqliteRow;
 use sqlx::Row;
 
@@ -23,7 +24,7 @@ pub(super) async fn create_upload(db: &SqliteDatabase, u: &UploadSession) -> Res
     .bind(u.length as i64)
     .bind(u.received as i64)
     .bind(&u.expected_sha256)
-    .bind(Utc::now().to_rfc3339())
+    .bind(Timestamp::now().to_rfc3339())
     .bind(u.expires.to_rfc3339())
     .bind(u.held_since.map(|t| t.to_rfc3339()))
     .execute(&db.pool)
@@ -43,7 +44,7 @@ pub(super) async fn set_upload_received(
     db: &SqliteDatabase,
     id: &str,
     received: u64,
-    held_since: Option<DateTime<Utc>>,
+    held_since: Option<Timestamp>,
 ) -> Result<()> {
     sqlx::query("UPDATE uploads SET received = ?2, held_since = ?3 WHERE id = ?1")
         .bind(id)
@@ -57,7 +58,7 @@ pub(super) async fn set_upload_received(
 pub(super) async fn set_upload_held(
     db: &SqliteDatabase,
     id: &str,
-    since: Option<DateTime<Utc>>,
+    since: Option<Timestamp>,
 ) -> Result<()> {
     sqlx::query("UPDATE uploads SET held_since = ?2 WHERE id = ?1")
         .bind(id)
@@ -77,8 +78,8 @@ pub(super) async fn delete_upload(db: &SqliteDatabase, id: &str) -> Result<()> {
 
 pub(super) async fn outstanding_upload_bytes(
     db: &SqliteDatabase,
-    now: DateTime<Utc>,
-    held_after: DateTime<Utc>,
+    now: Timestamp,
+    held_after: Timestamp,
 ) -> Result<u64> {
     // An expired upload is as good as gone: no request may write to it. One
     // that has not held its space since `held_after` must ask for it again,
@@ -98,8 +99,8 @@ pub(super) async fn outstanding_upload_bytes(
 pub(super) async fn feeds_upload_bytes(
     db: &SqliteDatabase,
     feeds: &[String],
-    now: DateTime<Utc>,
-    held_after: DateTime<Utc>,
+    now: Timestamp,
+    held_after: Timestamp,
 ) -> Result<u64> {
     // The same uploads as above, of some feeds. The list goes in as one JSON
     // array, so that a group of any size is one statement and one query.
@@ -118,11 +119,7 @@ pub(super) async fn feeds_upload_bytes(
     Ok(left.max(0) as u64)
 }
 
-pub(super) async fn open_uploads(
-    db: &SqliteDatabase,
-    feed: &str,
-    now: DateTime<Utc>,
-) -> Result<u64> {
+pub(super) async fn open_uploads(db: &SqliteDatabase, feed: &str, now: Timestamp) -> Result<u64> {
     let open: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM uploads WHERE feed = ?1 AND expires >= ?2")
             .bind(feed)
@@ -134,7 +131,7 @@ pub(super) async fn open_uploads(
 
 pub(super) async fn expired_uploads(
     db: &SqliteDatabase,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<UploadSession>> {
     // Stored as RFC 3339 in UTC, so the times compare as text.
     let rows = sqlx::query("SELECT * FROM uploads WHERE expires < ?1")
@@ -165,9 +162,9 @@ fn row_to_upload(row: &SqliteRow) -> Result<UploadSession> {
 #[cfg(test)]
 mod tests {
     use super::super::test_support::*;
-    use chrono::Duration;
+    use jiff::SignedDuration;
 
-    fn upload(id: &str, feed: &str, length: u64, expires: chrono::DateTime<Utc>) -> UploadSession {
+    fn upload(id: &str, feed: &str, length: u64, expires: jiff::Timestamp) -> UploadSession {
         UploadSession {
             id: id.into(),
             feed: feed.into(),
@@ -178,32 +175,42 @@ mod tests {
             received: 0,
             expected_sha256: None,
             expires,
-            held_since: Some(Utc::now()),
+            held_since: Some(Timestamp::now()),
         }
     }
 
     /// The hold cutoff: an upload held since then is not idle.
-    fn recently() -> chrono::DateTime<Utc> {
-        Utc::now() - Duration::hours(1)
+    fn recently() -> jiff::Timestamp {
+        Timestamp::now() - SignedDuration::from_hours(1)
     }
 
     #[tokio::test]
     async fn an_expired_upload_gives_back_its_space_and_its_slot() {
         let db = SqliteDatabase::in_memory().await.unwrap();
-        let now = Utc::now();
-        db.create_upload(&upload("live", FEED, 100, now + Duration::hours(1)))
-            .await
-            .unwrap();
-        db.create_upload(&upload("gone", FEED, 1000, now - Duration::seconds(1)))
-            .await
-            .unwrap();
+        let now = Timestamp::now();
+        db.create_upload(&upload(
+            "live",
+            FEED,
+            100,
+            now + SignedDuration::from_hours(1),
+        ))
+        .await
+        .unwrap();
+        db.create_upload(&upload(
+            "gone",
+            FEED,
+            1000,
+            now - SignedDuration::from_secs(1),
+        ))
+        .await
+        .unwrap();
         assert_eq!(
             db.outstanding_upload_bytes(now, recently()).await.unwrap(),
             100
         );
         assert_eq!(db.open_uploads(FEED, now).await.unwrap(), 1);
         // Seen from after the first one expires too, nothing is left.
-        let later = now + Duration::hours(2);
+        let later = now + SignedDuration::from_hours(2);
         assert_eq!(
             db.outstanding_upload_bytes(later, recently())
                 .await
@@ -224,10 +231,15 @@ mod tests {
     #[tokio::test]
     async fn what_has_arrived_is_no_longer_promised() {
         let db = SqliteDatabase::in_memory().await.unwrap();
-        let now = Utc::now();
-        db.create_upload(&upload("half", FEED, 1000, now + Duration::hours(1)))
-            .await
-            .unwrap();
+        let now = Timestamp::now();
+        db.create_upload(&upload(
+            "half",
+            FEED,
+            1000,
+            now + SignedDuration::from_hours(1),
+        ))
+        .await
+        .unwrap();
         db.set_upload_received("half", 400, Some(now))
             .await
             .unwrap();
@@ -249,7 +261,7 @@ mod tests {
     #[tokio::test]
     async fn slots_are_counted_per_feed_and_space_over_every_feed() {
         let db = SqliteDatabase::in_memory().await.unwrap();
-        let expires = Utc::now() + Duration::hours(1);
+        let expires = Timestamp::now() + SignedDuration::from_hours(1);
         db.create_upload(&upload("a", "team", 100, expires))
             .await
             .unwrap();
@@ -259,7 +271,7 @@ mod tests {
         db.create_upload(&upload("c", "prod", 300, expires))
             .await
             .unwrap();
-        let now = Utc::now();
+        let now = Timestamp::now();
         assert_eq!(db.open_uploads("team", now).await.unwrap(), 2);
         assert_eq!(db.open_uploads("prod", now).await.unwrap(), 1);
         assert_eq!(db.open_uploads("other", now).await.unwrap(), 0);
@@ -280,7 +292,7 @@ mod tests {
         assert_eq!(held(&[]).await.unwrap(), 0);
         // An upload being written, or idle, holds none of its feed's share.
         db.set_upload_held("a", None).await.unwrap();
-        db.set_upload_held("b", Some(now - Duration::hours(2)))
+        db.set_upload_held("b", Some(now - SignedDuration::from_hours(2)))
             .await
             .unwrap();
         assert_eq!(held(&["team"]).await.unwrap(), 0);
@@ -289,10 +301,10 @@ mod tests {
     #[tokio::test]
     async fn an_idle_upload_holds_no_space_until_its_next_request() {
         let db = SqliteDatabase::in_memory().await.unwrap();
-        let now = Utc::now();
-        let expires = now + Duration::hours(72);
+        let now = Timestamp::now();
+        let expires = now + SignedDuration::from_hours(72);
         let mut idle = upload("idle", FEED, 1000, expires);
-        idle.held_since = Some(now - Duration::hours(2));
+        idle.held_since = Some(now - SignedDuration::from_hours(2));
         db.create_upload(&idle).await.unwrap();
         db.create_upload(&upload("busy", FEED, 10, expires))
             .await
@@ -314,7 +326,7 @@ mod tests {
             db.get_upload("busy").await.unwrap().unwrap().held_since,
             None
         );
-        db.set_upload_received("idle", 100, Some(Utc::now()))
+        db.set_upload_received("idle", 100, Some(Timestamp::now()))
             .await
             .unwrap();
         assert_eq!(

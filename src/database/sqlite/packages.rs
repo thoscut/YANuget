@@ -1,7 +1,8 @@
 //! The global data of a version, shared by every feed: `packages`, and the
 //! `package_tags` index kept in step with it.
 
-use chrono::{DateTime, Utc};
+use crate::time::ToRfc3339;
+use jiff::Timestamp;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Row, SqliteConnection};
 
@@ -245,7 +246,7 @@ async fn replace_rows(
     .bind(i64::from(m.pending))
     .bind(i64::from(m.flagged))
     .bind(&m.flag_reason)
-    .bind(Utc::now().to_rfc3339())
+    .bind(Timestamp::now().to_rfc3339())
     .bind(i64::from(m.pinned))
     .bind(i64::from(m.listing_set))
     .execute(&mut **tx)
@@ -404,9 +405,9 @@ fn build_package(row: &SqliteRow, listed: bool, enabled: bool, downloads: u64) -
     let version = NuGetVersion::parse_stored(&original_version)
         .map_err(|e| Error::InvalidVersion(e.to_string()))?;
     let published: String = row.try_get("published")?;
-    let published = DateTime::parse_from_rfc3339(&published)
-        .map_err(|e| Error::Other(anyhow::anyhow!("bad published timestamp: {e}")))?
-        .with_timezone(&Utc);
+    let published = published
+        .parse::<Timestamp>()
+        .map_err(|e| Error::Other(anyhow::anyhow!("bad published timestamp: {e}")))?;
 
     let authors: Vec<String> = from_json(&row.try_get::<String, _>("authors")?)?;
     let tags: Vec<String> = from_json(&row.try_get::<String, _>("tags")?)?;
@@ -462,8 +463,9 @@ pub(super) fn row_to_feed_package(row: &SqliteRow) -> Result<FeedVersion> {
     // Every writer stores RFC 3339 (the oldest rows copied `published`). A
     // row that is not falls back to `published`, which is what retention
     // counted from before; it is no reason to make the feed unreadable.
-    let added = DateTime::parse_from_rfc3339(&row.try_get::<String, _>("m_added")?)
-        .map(|t| t.with_timezone(&Utc))
+    let added = row
+        .try_get::<String, _>("m_added")?
+        .parse::<Timestamp>()
         .unwrap_or(package.published);
     Ok(FeedVersion {
         package,
@@ -566,7 +568,7 @@ mod tests {
             name: "a.bin".into(),
             sha256: "aa".repeat(32),
             size: 1,
-            uploaded: Utc::now(),
+            uploaded: Timestamp::now(),
             downloads: 0,
         })
         .await
@@ -621,13 +623,13 @@ mod tests {
             .await
             .unwrap();
         let before = db.find_all_versions(FEED, "swap.pkg").await.unwrap();
-        assert_eq!(before[0].added.format("%Y").to_string(), "2020");
+        assert_eq!(before[0].added.strftime("%Y").to_string(), "2020");
 
         db.replace_version(&first, &Membership::active(FEED, &first))
             .await
             .unwrap();
         let after = db.find_all_versions(FEED, "swap.pkg").await.unwrap();
-        assert!(after[0].added > Utc::now() - chrono::Duration::minutes(1));
+        assert!(after[0].added > Timestamp::now() - jiff::SignedDuration::from_mins(1));
     }
 
     #[tokio::test]

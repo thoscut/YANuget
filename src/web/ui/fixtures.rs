@@ -129,7 +129,7 @@ pub(super) fn feed_version(
 
 pub(super) fn sample() -> Package {
     use crate::version::NuGetVersion;
-    use chrono::Utc;
+    use jiff::Timestamp;
     Package {
         id: "Contoso.Utils".into(),
         version: NuGetVersion::parse("1.0.0").unwrap(),
@@ -157,7 +157,7 @@ pub(super) fn sample() -> Package {
         package_size: 2048,
         package_hash: "h".into(),
         package_hash_algorithm: "SHA512".into(),
-        published: Utc::now(),
+        published: Timestamp::now(),
         downloads: 5,
         package_types: vec![],
         dependencies: vec![],

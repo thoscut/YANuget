@@ -133,7 +133,9 @@ fn push_once(list: &mut Vec<String>, item: String) {
 
 /// The current time as RFC 3339, for [`Draft::finish`].
 pub fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
 }
 
 /// The reports of a run as one JSON document: the run's outcome, as its exit
@@ -320,7 +322,12 @@ mod tests {
             back.environment.unwrap().tool_version.as_deref(),
             Some(env!("CARGO_PKG_VERSION"))
         );
-        assert!(chrono::DateTime::parse_from_rfc3339(r.generated_at.as_deref().unwrap()).is_ok());
+        assert!(r
+            .generated_at
+            .as_deref()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .is_ok());
     }
 
     #[test]

@@ -457,7 +457,7 @@ async fn an_abandoned_resumable_upload_stops_holding_its_space() {
         .await
         .unwrap();
     let id = first.rsplit('/').next().unwrap();
-    let idle_since = chrono::Utc::now() - chrono::Duration::hours(2);
+    let idle_since = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(2);
     db.set_upload_held(id, Some(idle_since)).await.unwrap();
     let (status, second) = create_tus(&server, "b.wim", length).await;
     assert_eq!(status, reqwest::StatusCode::CREATED);
@@ -468,7 +468,7 @@ async fn an_abandoned_resumable_upload_stops_holding_its_space() {
     assert_eq!(refused.status(), reqwest::StatusCode::INSUFFICIENT_STORAGE);
     // Refused, it keeps the hold it had.
     let held = db.get_upload(id).await.unwrap().unwrap().held_since;
-    assert_eq!(held.map(|t| t.timestamp()), Some(idle_since.timestamp()));
+    assert_eq!(held.map(|t| t.as_second()), Some(idle_since.as_second()));
 
     // Once the other one is abandoned, it goes on where it was.
     let deleted = tus(server.client.delete(second.unwrap()))
@@ -497,20 +497,20 @@ async fn a_patch_that_brings_nothing_does_not_renew_an_uploads_hold() {
     let id = first.rsplit('/').next().unwrap();
     let held = || async {
         let since = db.get_upload(id).await.unwrap().unwrap().held_since;
-        since.map(|t| t.timestamp())
+        since.map(|t| t.as_second())
     };
 
     // Half an hour in, an empty `PATCH`: accepted, and the hold is as old as
     // it was. Renewed, one such request an hour kept the space promised for
     // as long as the upload may stay open.
-    let half_an_hour_ago = chrono::Utc::now() - chrono::Duration::minutes(30);
+    let half_an_hour_ago = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(30);
     db.set_upload_held(id, Some(half_an_hour_ago))
         .await
         .unwrap();
     let empty = patch_tus(&server, &first, 0, Vec::new()).await;
     assert_eq!(empty.status(), reqwest::StatusCode::NO_CONTENT);
     assert_eq!(empty.headers()["upload-offset"], "0");
-    assert_eq!(held().await, Some(half_an_hour_ago.timestamp()));
+    assert_eq!(held().await, Some(half_an_hour_ago.as_second()));
     assert_eq!(
         create_tus(&server, "b.wim", length).await.0,
         reqwest::StatusCode::INSUFFICIENT_STORAGE,
@@ -519,11 +519,11 @@ async fn a_patch_that_brings_nothing_does_not_renew_an_uploads_hold() {
 
     // Idle past the hold, an empty `PATCH` does not bring the hold back: the
     // space is free for another upload.
-    let idle_since = chrono::Utc::now() - chrono::Duration::hours(2);
+    let idle_since = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(2);
     db.set_upload_held(id, Some(idle_since)).await.unwrap();
     let empty = patch_tus(&server, &first, 0, Vec::new()).await;
     assert_eq!(empty.status(), reqwest::StatusCode::NO_CONTENT);
-    assert_eq!(held().await, Some(idle_since.timestamp()));
+    assert_eq!(held().await, Some(idle_since.as_second()));
     let (status, second) = create_tus(&server, "b.wim", length).await;
     assert_eq!(status, reqwest::StatusCode::CREATED);
     let deleted = tus(server.client.delete(second.unwrap()))
@@ -534,7 +534,7 @@ async fn a_patch_that_brings_nothing_does_not_renew_an_uploads_hold() {
 
     // Bytes do renew it: as many as are due in an hour for the upload to
     // arrive before it expires (see the next test for fewer).
-    let before = chrono::Utc::now().timestamp();
+    let before = jiff::Timestamp::now().as_second();
     let an_hours_worth = (length / 72 + 1) as usize;
     let some = patch_tus(&server, &first, 0, vec![1u8; an_hours_worth]).await;
     assert_eq!(some.status(), reqwest::StatusCode::NO_CONTENT);
@@ -556,7 +556,7 @@ async fn a_trickle_of_bytes_does_not_keep_an_uploads_hold() {
 
     // A byte just before the hour is up buys the upload next to nothing:
     // a byte an hour no longer keeps the space promised for 72 hours.
-    let almost_an_hour_ago = chrono::Utc::now() - chrono::Duration::minutes(59);
+    let almost_an_hour_ago = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(59);
     db.set_upload_held(id, Some(almost_an_hour_ago))
         .await
         .unwrap();
@@ -564,11 +564,11 @@ async fn a_trickle_of_bytes_does_not_keep_an_uploads_hold() {
     assert_eq!(byte.status(), reqwest::StatusCode::NO_CONTENT);
     let since = held().await.unwrap();
     assert!(
-        since < almost_an_hour_ago + chrono::Duration::seconds(30),
+        since < almost_an_hour_ago + jiff::SignedDuration::from_secs(30),
         "a byte renewed the hold to {since}"
     );
     // Once that has run out the space is free for another upload…
-    db.set_upload_held(id, Some(since - chrono::Duration::minutes(2)))
+    db.set_upload_held(id, Some(since - jiff::SignedDuration::from_mins(2)))
         .await
         .unwrap();
     let (status, second) = create_tus(&server, "b.wim", length).await;
@@ -583,17 +583,17 @@ async fn a_trickle_of_bytes_does_not_keep_an_uploads_hold() {
     assert_eq!(deleted.status(), reqwest::StatusCode::NO_CONTENT);
 
     // Half an hour's worth of bytes buys half an hour.
-    let an_hour_ago = chrono::Utc::now() - chrono::Duration::hours(1);
-    db.set_upload_held(id, Some(an_hour_ago + chrono::Duration::minutes(1)))
+    let an_hour_ago = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(1);
+    db.set_upload_held(id, Some(an_hour_ago + jiff::SignedDuration::from_mins(1)))
         .await
         .unwrap();
     let half = (length / 72 / 2) as usize;
     let some = patch_tus(&server, &first, 1, vec![1u8; half]).await;
     assert_eq!(some.status(), reqwest::StatusCode::NO_CONTENT);
     let since = held().await.unwrap();
-    let expected = an_hour_ago + chrono::Duration::minutes(31);
+    let expected = an_hour_ago + jiff::SignedDuration::from_mins(31);
     assert!(
-        (since - expected).num_seconds().abs() < 30,
+        since.duration_since(expected).as_secs().abs() < 30,
         "held since {since}, expected about {expected}"
     );
 }
@@ -865,7 +865,7 @@ async fn an_upload_whose_hold_lapsed_comes_back_into_its_feeds_share() {
     let first = first.unwrap();
     let db = database_of(&server).await;
     let id = first.rsplit('/').next().unwrap();
-    let idle_since = chrono::Utc::now() - chrono::Duration::hours(2);
+    let idle_since = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(2);
     db.set_upload_held(id, Some(idle_since)).await.unwrap();
 
     // Idle, it holds nothing, so the feed may open another as large.
@@ -1031,7 +1031,7 @@ async fn the_expiry_sweep_drops_expired_uploads_and_keeps_current_ones() {
         .unwrap();
     let staging = dir.path().join("staging");
     std::fs::create_dir_all(&staging).unwrap();
-    let now = chrono::Utc::now();
+    let now = jiff::Timestamp::now();
     let upload = |id: &str, expires| UploadSession {
         id: id.into(),
         feed: "default".into(),
@@ -1045,8 +1045,8 @@ async fn the_expiry_sweep_drops_expired_uploads_and_keeps_current_ones() {
         held_since: Some(now),
     };
     for (id, expires) in [
-        ("expired", now - chrono::Duration::minutes(1)),
-        ("current", now + chrono::Duration::hours(1)),
+        ("expired", now - jiff::SignedDuration::from_mins(1)),
+        ("current", now + jiff::SignedDuration::from_hours(1)),
     ] {
         db.create_upload(&upload(id, expires)).await.unwrap();
         std::fs::write(staging.join(format!("{id}.part")), [0u8; 10]).unwrap();

@@ -9,7 +9,6 @@ mod urls;
 
 pub use urls::UrlBuilder;
 
-use chrono::SecondsFormat;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -418,7 +417,7 @@ fn registration_leaf_item<'a>(urls: &UrlBuilder, lower_id: &str, p: &'a Package)
 /// year 1900, in addition to the explicit `listed: false` flag.
 fn published(p: &Package) -> String {
     if p.listed {
-        p.published.to_rfc3339_opts(SecondsFormat::Millis, true)
+        crate::time::rfc3339_millis(p.published)
     } else {
         "1900-01-01T00:00:00.000Z".to_string()
     }
@@ -696,7 +695,7 @@ mod tests {
         serde_json::to_value(super::search_response(urls, page)).unwrap()
     }
     use crate::version::NuGetVersion;
-    use chrono::Utc;
+    use jiff::Timestamp;
 
     fn urls() -> UrlBuilder {
         UrlBuilder::new("https://nuget.example.com")
@@ -730,7 +729,7 @@ mod tests {
             package_size: 10,
             package_hash: "aGFzaA==".into(),
             package_hash_algorithm: "SHA512".into(),
-            published: Utc::now(),
+            published: Timestamp::now(),
             downloads: 3,
             package_types: vec![],
             dependencies: vec![],

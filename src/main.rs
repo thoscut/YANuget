@@ -308,7 +308,7 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
                                 upstream = %yanuget::mirror::redact_url(client.upstream()),
                                 error = %e,
                                 failures = status.consecutive_failures,
-                                since = %status.failing_since.map(|t| t.to_rfc3339()).unwrap_or_default(),
+                                since = %status.failing_since.map(yanuget::time::rfc3339).unwrap_or_default(),
                                 "mirror upstream still unreachable"
                             );
                         }
@@ -642,7 +642,7 @@ async fn run_restore(config_path: Option<&str>, args: RestoreArgs) -> anyhow::Re
     .await?;
     println!(
         "Restored the backup of {} ({} package versions, {} files) into {}: {} copied, {} removed.",
-        s.manifest.created.format("%Y-%m-%d %H:%M:%S UTC"),
+        s.manifest.created.strftime("%Y-%m-%d %H:%M:%S UTC"),
         s.manifest.packages,
         s.manifest.files,
         yanuget::backup::target(&config),

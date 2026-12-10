@@ -1,6 +1,7 @@
 //! Versions deliberately removed from a feed: `tombstones`.
 
-use chrono::Utc;
+use crate::time::ToRfc3339;
+use jiff::Timestamp;
 use sqlx::SqliteConnection;
 
 use crate::database::canonical_id;
@@ -33,7 +34,7 @@ pub(super) async fn insert_tombstone(
     .bind(feed)
     .bind(canonical_id(id))
     .bind(version.normalized())
-    .bind(Utc::now().to_rfc3339())
+    .bind(Timestamp::now().to_rfc3339())
     .execute(conn)
     .await?;
     Ok(())
