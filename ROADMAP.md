@@ -71,6 +71,11 @@ the detail; this list is the index.
 
 **Dependencies**
 
+- `DEP-26` Move rustls (server and reqwest) from the ring provider to
+  aws-lc-rs. rustls 0.23.48 deprecates ring for offering no post-quantum key
+  exchange; the two `install_default` calls allow the deprecation until then.
+  aws-lc-rs needs a C toolchain (and CMake on some targets) in every build,
+  the container's arm64 cross-compile included.
 - ~~`DEP-14`~~ Done: sqlx 0.9 takes `libsqlite3-sys` 0.40 (SQLite 3.54), so
   the `cargo audit` ignore for `RUSTSEC-2026-0459` and the weekly check for
   an sqlx release with the fix are gone. The minimum supported Rust rose to
