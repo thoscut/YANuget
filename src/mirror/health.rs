@@ -64,7 +64,7 @@ impl MirrorClient {
                 feed = %self.feed,
                 upstream = %redact_url(&self.upstream),
                 failures,
-                down_since = %since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                down_since = %crate::time::rfc3339_secs(since),
                 "mirror upstream reachable again"
             );
         }
@@ -98,15 +98,15 @@ pub(super) struct UpstreamHealth {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UpstreamStatus {
     /// The last answer the upstream gave that was not a failure.
-    pub last_success: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_success: Option<jiff::Timestamp>,
     /// The last failed request.
-    pub last_failure: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_failure: Option<jiff::Timestamp>,
     /// What the last failure was, redacted like every upstream log line.
     pub last_error: Option<String>,
     /// Failed requests since the last success; `0` while the upstream answers.
     pub consecutive_failures: u64,
     /// The first failure of the current run of failures.
-    pub failing_since: Option<chrono::DateTime<chrono::Utc>>,
+    pub failing_since: Option<jiff::Timestamp>,
     /// Requests sent to the upstream since startup.
     pub requests: u64,
     /// Requests that failed since startup.
@@ -146,10 +146,10 @@ impl UpstreamHealth {
 
     /// Record a success. Returns how many failures in a row it ends, and
     /// since when, when it ends any.
-    fn succeed(&self) -> Option<(u64, chrono::DateTime<chrono::Utc>)> {
+    fn succeed(&self) -> Option<(u64, jiff::Timestamp)> {
         let mut state = self.lock();
         state.requests += 1;
-        state.last_success = Some(chrono::Utc::now());
+        state.last_success = Some(jiff::Timestamp::now());
         let ended = state
             .failing_since
             .take()
@@ -161,7 +161,7 @@ impl UpstreamHealth {
     /// Record a failure. Returns whether it is the first of a run, which is
     /// when the log says so.
     fn fail(&self, error: &str) -> bool {
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let mut state = self.lock();
         state.requests += 1;
         state.failures += 1;

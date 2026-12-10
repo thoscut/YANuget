@@ -305,7 +305,7 @@ fn render_fields(p: &Package) -> String {
     );
     out.push_str(&field(
         "Published",
-        &escape_html(&p.published.format("%Y-%m-%d").to_string()),
+        &escape_html(&p.published.strftime("%Y-%m-%d").to_string()),
     ));
     out.push_str(&field("Size", &escape_html(&human_size(p.package_size))));
     out.push_str(&field("Downloads", &group_digits(p.downloads as i64)));

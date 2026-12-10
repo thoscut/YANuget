@@ -1052,7 +1052,7 @@ pub fn admin_retention_page(urls: &UrlBuilder, view: &RetentionView) -> String {
             }
             Some(r) => format!(
                 "<p>Last cleanup {when} ({how}): deleted {n} version{s}, freed {freed}.</p>",
-                when = escape_html(&r.finished.format("%Y-%m-%d %H:%M UTC").to_string()),
+                when = escape_html(&r.finished.strftime("%Y-%m-%d %H:%M UTC").to_string()),
                 how = match r.trigger {
                     Trigger::Schedule => "scheduled",
                     Trigger::Manual => "from this page",
@@ -1089,7 +1089,7 @@ pub fn admin_retention_page(urls: &UrlBuilder, view: &RetentionView) -> String {
                     ))),
                     id = escape_html(&p.id),
                     v = escape_html(&p.version.normalized()),
-                    when = escape_html(&p.added.format("%Y-%m-%d").to_string()),
+                    when = escape_html(&p.added.strftime("%Y-%m-%d").to_string()),
                     why = escape_html(&p.reason.describe()),
                     frees = if p.frees > 0 {
                         human_size(p.frees)
@@ -1459,7 +1459,7 @@ mod tests {
             name: "base.wim".into(),
             sha256: "ab".repeat(32),
             size: 4 * 1024 * 1024 * 1024,
-            uploaded: chrono::Utc::now(),
+            uploaded: jiff::Timestamp::now(),
             downloads: 3,
         };
         let files = [file];
@@ -1533,7 +1533,7 @@ mod tests {
             planned: vec![Planned {
                 id: "Old.Pkg".into(),
                 version: crate::version::NuGetVersion::parse("1.0.0").unwrap(),
-                added: chrono::Utc::now(),
+                added: jiff::Timestamp::now(),
                 reason: PruneReason {
                     beyond_newest: Some((2, false)),
                     older_than_days: None,

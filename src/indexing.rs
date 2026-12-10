@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::config::{LicensePolicyConfig, OverwriteMode, ReservedPrefix};
 use crate::database::{Membership, PackageDatabase, PackageFile};
@@ -640,7 +640,7 @@ fn new_version_advice(version: &NuGetVersion) -> String {
     if !version.is_prerelease() && revision == 0 {
         format!(
             "Push it as a new version, such as {major}.{minor}.{patch}.{}.",
-            Utc::now().format("%Y%m%d")
+            Timestamp::now().strftime("%Y%m%d")
         )
     } else {
         "Push it as a new version.".to_string()
@@ -681,7 +681,7 @@ fn build_package(
         package_size: summary.size,
         package_hash: summary.sha512_base64.clone(),
         package_hash_algorithm: "SHA512".to_string(),
-        published: Utc::now(),
+        published: Timestamp::now(),
         downloads: 0,
         package_types: n.package_types.clone(),
         dependencies: n.dependency_groups.clone(),
@@ -859,7 +859,7 @@ mod tests {
         );
         assert!(why.contains("hard_delete_enabled is off"), "{why}");
         // Chocolatey's package fix version: the software's version and a date.
-        let today = Utc::now().format("%Y%m%d").to_string();
+        let today = Timestamp::now().strftime("%Y%m%d").to_string();
         assert!(why.contains(&format!("such as 11.3.0.{today}")), "{why}");
         // Pre-releases and four-part versions get no fix-version example.
         for other in ["2.0.0-rc.1", "1.2.3.4"] {
@@ -1070,7 +1070,7 @@ mod tests {
             name: "disk.iso".into(),
             sha256: "ab".repeat(32),
             size: 3,
-            uploaded: Utc::now(),
+            uploaded: Timestamp::now(),
             downloads: 0,
         })
         .await
@@ -1369,7 +1369,7 @@ mod tests {
             name: name.into(),
             sha256: sha.clone(),
             size: bytes.len() as u64,
-            uploaded: Utc::now(),
+            uploaded: Timestamp::now(),
             downloads: 0,
         })
         .await

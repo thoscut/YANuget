@@ -255,7 +255,7 @@ jobs:
       # see these; bump them by hand.
       - name: Install cargo-audit and cargo-deny
         id: tools
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-audit@0.22.2,cargo-deny@0.20.2
 
@@ -283,7 +283,7 @@ jobs:
       - name: Install cargo-cyclonedx
         id: cyclonedx
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-cyclonedx@0.5.9
 
@@ -329,7 +329,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-coverage-${{ steps.toolchain.outputs.cachekey }}-
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-llvm-cov@0.9.1
 
@@ -473,7 +473,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-compat-${{ steps.toolchain.outputs.cachekey }}-
 
       - name: Set up .NET
-        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "8.0.x"
 

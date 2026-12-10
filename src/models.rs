@@ -1,6 +1,6 @@
 //! Core domain models shared across storage, database and the HTTP layer.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::version::NuGetVersion;
@@ -59,7 +59,8 @@ pub struct Package {
     /// Algorithm used for [`Package::package_hash`] (always `SHA512`).
     pub package_hash_algorithm: String,
     /// When the package was published to this server.
-    pub published: DateTime<Utc>,
+    #[serde(with = "crate::time::serde_rfc3339")]
+    pub published: Timestamp,
     /// Cumulative download count.
     pub downloads: u64,
     /// Declared package types (e.g. `Dependency`, `DotnetTool`).

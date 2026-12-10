@@ -5,6 +5,7 @@
 //! from the last unnumbered shape by taking away what they did not have yet —
 //! fills it with rows through plain SQL, and opens it with this build.
 
+use crate::time::ToRfc3339;
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{AssertSqlSafe, Row, SqlitePool};
 
@@ -675,8 +676,8 @@ async fn pre_release_keys_from_before_0_5_are_lower_cased_once() {
 
         // A version stored the old way and then pushed again after the
         // upgrade: two rows, one file. The re-push wrote the file last.
-        let earlier = (Utc::now() - chrono::Duration::days(10)).to_rfc3339();
-        let now = Utc::now().to_rfc3339();
+        let earlier = (Timestamp::now() - jiff::SignedDuration::from_hours(24 * 10)).to_rfc3339();
+        let now = Timestamp::now().to_rfc3339();
         package(
             &pool,
             "Dup.Pkg",

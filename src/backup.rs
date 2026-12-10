@@ -82,7 +82,8 @@ pub struct Manifest {
     /// The `yanuget` version that wrote the backup.
     pub yanuget_version: String,
     /// When the database snapshot was taken.
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "crate::time::serde_rfc3339")]
+    pub created: jiff::Timestamp,
     /// Package versions in the snapshot.
     pub packages: u64,
     /// Files in the backed-up package store.
@@ -179,7 +180,7 @@ pub async fn backup(
     let (tree, Checked { missing, present }, created) = loop {
         attempts += 1;
         progress.set_message(format!("pass {attempts}: snapshotting the database"));
-        let created = chrono::Utc::now();
+        let created = jiff::Timestamp::now();
         snapshot_database(&live_db, &snapshot).await?;
 
         progress.set_message(format!("pass {attempts}: copying the package store"));

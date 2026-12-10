@@ -195,9 +195,7 @@ pub(super) async fn retention_versions(
                 .map_err(|e| Error::InvalidVersion(e.to_string()))?;
             // The fallback of a full row (`row_to_feed_package`): a row that
             // is not RFC 3339 counts from `published`.
-            let parse = |t: &str| {
-                chrono::DateTime::parse_from_rfc3339(t).map(|t| t.with_timezone(&chrono::Utc))
-            };
+            let parse = |t: &str| t.parse::<jiff::Timestamp>();
             let added = match parse(&added) {
                 Ok(added) => added,
                 Err(_) => parse(&published)
@@ -774,7 +772,7 @@ mod tests {
     async fn recent_packages_orders_by_publish_time() {
         let db = SqliteDatabase::in_memory().await.unwrap();
         let mut older = sample("Old", "1.0.0");
-        older.published = Utc::now() - chrono::Duration::days(5);
+        older.published = Timestamp::now() - jiff::SignedDuration::from_hours(24 * 5);
         let newer = sample("New", "1.0.0");
         db.add_to_feed(FEED, &older).await.unwrap();
         db.add_to_feed(FEED, &newer).await.unwrap();

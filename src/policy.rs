@@ -465,7 +465,7 @@ mod tests {
             package_size: 1,
             package_hash: "h".into(),
             package_hash_algorithm: "SHA512".into(),
-            published: chrono::Utc::now(),
+            published: jiff::Timestamp::now(),
             downloads: 0,
             package_types: vec![],
             dependencies: vec![],

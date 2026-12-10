@@ -214,7 +214,7 @@ pub(super) async fn admin_package(
     // What the next cleanup would do to this package, when one will run.
     let policy = RetentionPolicy::from(&state.feed.retention);
     let plan = if state.feed.retention.enabled {
-        retention::plan_for(&versions, &policy, chrono::Utc::now())
+        retention::plan_for(&versions, &policy, jiff::Timestamp::now())
     } else {
         Vec::new()
     };
@@ -981,8 +981,13 @@ pub(super) async fn admin_retention(
     let policy = RetentionPolicy::from(rules);
     let preview = if policy.has_limits() {
         Some(
-            retention::preview(state.db.as_ref(), state.feed(), &policy, chrono::Utc::now())
-                .await?,
+            retention::preview(
+                state.db.as_ref(),
+                state.feed(),
+                &policy,
+                jiff::Timestamp::now(),
+            )
+            .await?,
         )
     } else {
         None

@@ -211,6 +211,12 @@ retention sweep runs 15 minutes after startup instead of at startup.
 
 ### Changed
 
+- Times are kept with `jiff` instead of `chrono`, which is unmaintained
+  (RUSTSEC-2026-0543); `cargo audit` reports no warning any more. What is
+  written does not change: the database, `backup.json` and the JSON answers
+  carry the same RFC 3339 text as before, so rows and backups of earlier
+  releases sort and read as they did.
+
 - The minimum supported Rust is 1.94 (from 1.89), for sqlx 0.9; the
   container image is built with 1.94. (`DEP-14`)
 

@@ -22,7 +22,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::get;
 use axum::Router;
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde_json::json;
 
 use super::AppState;
@@ -262,8 +262,8 @@ fn unauthorized() -> Response {
     response
 }
 
-fn rfc3339(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::Secs, true)
+fn rfc3339(t: Timestamp) -> String {
+    crate::time::rfc3339_secs(t)
 }
 
 async fn metrics(State(monitor): State<Arc<Monitor>>, headers: HeaderMap) -> Response {
@@ -443,7 +443,7 @@ fn render_metrics(db_up: bool, uptime: u64, feeds: &[FeedReport<'_>]) -> String 
         "gauge",
         "Unix time of the last successful upstream request.",
         feeds,
-        mirror(|m| m.last_success.map(|t| t.timestamp().max(0) as u64)),
+        mirror(|m| m.last_success.map(|t| t.as_second().max(0) as u64)),
     );
     family(
         &mut out,

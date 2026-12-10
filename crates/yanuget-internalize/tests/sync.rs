@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use reqwest::Url;
 use yanuget_internalize::closure::Source;
 use yanuget_internalize::outcome::Outcome;
@@ -195,7 +195,7 @@ struct World {
     pipeline: FakePipeline,
     overrides: Overrides,
     state: State,
-    now: DateTime<Utc>,
+    now: Timestamp,
     saves: usize,
 }
 
@@ -208,15 +208,13 @@ impl World {
             pipeline: FakePipeline::default(),
             overrides: Overrides::none(),
             state: State::default(),
-            now: DateTime::parse_from_rfc3339("2026-10-19T08:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc),
+            now: "2026-10-19T08:00:00Z".parse().unwrap(),
             saves: 0,
         }
     }
 
     async fn sync(&mut self, dry_run: bool) -> Summary {
-        self.now += Duration::days(1);
+        self.now += SignedDuration::from_hours(24);
         let mut saves = 0;
         let mut save = |_: &State| {
             saves += 1;
@@ -352,7 +350,7 @@ async fn a_version_is_internalized_once_and_waits_until_approved() {
     assert!(metrics.contains("yanuget_internalize_sync_outcome{outcome=\"done\"} 1\n"));
     assert!(metrics.contains(&format!(
         "yanuget_internalize_sync_last_run_timestamp_seconds {}\n",
-        w.now.timestamp()
+        w.now.as_second()
     )));
 }
 
@@ -603,7 +601,7 @@ fn an_atomic_write_leaves_no_temporary_file_and_follows_no_link() {
 fn metrics_are_written_whole() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("textfile").join("internalize.prom");
-    let now = Utc::now();
+    let now = Timestamp::now();
     let text = sync::metrics(&State::default(), Outcome::Failed, now);
     sync::write_atomic(&path, text.as_bytes()).unwrap();
     let written = std::fs::read_to_string(&path).unwrap();

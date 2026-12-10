@@ -38,6 +38,7 @@ pub mod space;
 pub mod storage;
 pub mod streaming;
 pub mod symbols;
+pub mod time;
 pub mod tls;
 pub mod validation;
 pub mod web;
