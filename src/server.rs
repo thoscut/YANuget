@@ -100,6 +100,14 @@ pub async fn serve(
     if config.tls_enabled {
         // The process-wide provider; a second install (tests, or a second
         // server in one process) finds it already there, which is fine.
+        //
+        // rustls 0.23.48 deprecates the ring provider because it offers no
+        // post-quantum key exchange; aws-lc-rs does. Moving to it changes the
+        // C toolchain every build needs (the container's cross-compile to
+        // arm64 included) and reqwest's TLS with it, so that is a change of
+        // its own (ROADMAP `DEP-26`). Until then ring stays, and so does
+        // classical ECDHE, which is what every NuGet client negotiates today.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let sans = crate::tls::certificate_sans(config.base_url.as_deref());
         let paths =
