@@ -28,6 +28,9 @@ pub struct GalleryView<'a> {
     pub popular: &'a [TagCount],
     /// Whether this feed has an admin area, for the header's link to it.
     pub admin: bool,
+    /// Whether the server uses its generated self-signed certificate, which
+    /// clients must trust first: the first-run panel says so.
+    pub self_signed: bool,
 }
 
 impl GalleryView<'_> {
@@ -242,7 +245,7 @@ pub fn gallery_page(
                 escape_html(query),
             )
         } else {
-            first_run_panel(urls)
+            first_run_panel(urls, view.self_signed)
         }
     } else {
         let mut rows = String::new();
@@ -441,53 +444,88 @@ pub fn tags_page(urls: &UrlBuilder, tags: &[TagCount], admin: bool) -> String {
     )
 }
 
-/// What an empty feed shows instead of "no packages": the three commands that
-/// take someone from a running server to a restored package, already carrying
-/// this server's own service-index URL.
+/// The commands of the first-run panel, `{index}` standing for the service
+/// index. The same steps as the quick start in `README.md` and
+/// `docs/index.md`, which a test holds this to: build a package, add the
+/// feed, push, then use it from another project. A bare `dotnet restore`
+/// fails outside a project and, inside one, proves nothing about the push.
+const FIRST_RUN_STEPS: [(&str, &str, &str); 4] = [
+    (
+        "No package yet? Make one",
+        "make a package",
+        "dotnet new classlib -n MyPackage\n\
+         dotnet pack MyPackage -o . -p:Version=1.0.0",
+    ),
+    (
+        "Add this feed",
+        "add this feed",
+        "dotnet nuget add source {index} -n yanuget",
+    ),
+    (
+        "Push the package",
+        "push the package",
+        "dotnet nuget push MyPackage.1.0.0.nupkg --source yanuget --api-key <your-push-key>",
+    ),
+    (
+        "Use it from another project",
+        "use it from another project",
+        "dotnet new console -n UseIt && cd UseIt\n\
+         dotnet add package MyPackage --version 1.0.0 --source yanuget",
+    ),
+];
+
+/// What an empty feed shows instead of "no packages": the commands that take
+/// someone from a running server to a package used from a project, already
+/// carrying this server's own service-index URL.
 ///
 /// This is the first page most people ever see, and the thing they need at that
 /// moment is not an apology for being empty — it is the URL to point a client
-/// at, which they would otherwise have to go and find.
-fn first_run_panel(urls: &UrlBuilder) -> String {
+/// at, which they would otherwise have to go and find. With the generated
+/// certificate, it also says that clients refuse the server until it is
+/// trusted, which is the first thing that goes wrong otherwise.
+fn first_run_panel(urls: &UrlBuilder, self_signed: bool) -> String {
     // Assembled raw and escaped once at output, like `render_install`: escaping
     // twice would put a literal `&amp;` on the clipboard.
     let idx = urls.service_index();
-    let steps = [
-        (
-            "Add this feed",
-            format!("dotnet nuget add source {idx} -n yanuget"),
-        ),
-        (
-            "Push a package",
-            "dotnet nuget push MyPackage.1.0.0.nupkg --source yanuget --api-key <your-api-key>"
-                .to_string(),
-        ),
-        ("Restore from it", format!("dotnet restore --source {idx}")),
-    ];
 
     // A real ordered list: these are steps, so the numbers are the list's own
     // rather than text in each heading. The stylesheet draws the numbers
     // itself, and a list without markers stops being announced as a list in
     // Safari unless it says so.
     let mut snippets = String::new();
-    for (label, cmd) in steps {
+    for (label, what, cmd) in FIRST_RUN_STEPS {
+        let cmd = cmd.replace("{index}", &idx);
+        // Line by line: a step of two commands keeps its line break, which a
+        // `nowrap` option span would otherwise swallow.
+        let lines: Vec<String> = cmd.lines().map(command_html).collect();
         let _ = write!(
             snippets,
             "<li><h2>{label}</h2><div class=\"snip\">\
-             <button type=\"button\" class=\"copy\" aria-label=\"Copy the command to {what}\" \
+             <button type=\"button\" class=\"copy\" aria-label=\"Copy the commands to {what}\" \
              hidden>Copy</button>\
              <pre><code>{cmd}</code></pre></div></li>",
-            what = label.to_lowercase(),
-            cmd = command_html(&cmd),
+            cmd = lines.join("\n"),
         );
     }
+    let cert = if self_signed {
+        format!(
+            "<p class=\"notice\">This server uses a self-signed certificate, and NuGet \
+             clients refuse it until it is trusted: import <code>tls/cert.pem</code> from the \
+             server's data directory first, as \
+             <a href=\"{}\">Trusting the default certificate</a> shows.</p>",
+            escape_html(&urls.app("/docs/clients/#trusting-the-default-certificate")),
+        )
+    } else {
+        String::new()
+    };
 
     format!(
         "<div class=\"hero\"><h1>Your feed is live</h1>\
-         <p>Nothing published to it yet. Three commands change that.</p></div>\
+         <p>Nothing published to it yet. These commands change that.</p></div>{cert}\
          <ol class=\"card steps\" role=\"list\">{snippets}</ol>\
-         <p class=\"muted\">Using Chocolatey, <code>nuget.exe</code> or Visual Studio? \
-         The same service-index URL works for all of them \u{2014} see \
+         <p class=\"muted\"><code>&lt;your-push-key&gt;</code> is the key the server was \
+         started with (<code>YANUGET_API_KEY</code>). Using Chocolatey, <code>nuget.exe</code> \
+         or Visual Studio? The same service-index URL works for all of them \u{2014} see \
          <a href=\"{docs}\">the documentation</a>.</p>",
         docs = escape_html(&urls.app("/docs/")),
     )
@@ -970,21 +1008,81 @@ mod tests {
             html.contains("dotnet nuget add source https://nuget.example.com/v3/index.json"),
             "{html}"
         );
-        assert!(html.contains("dotnet nuget push"), "{html}");
+        let text = text_of(&html);
+        assert!(text.contains("--api-key <your-push-key>"), "{html}");
+        // Used from a project, which proves the push worked; a bare restore
+        // outside one only fails.
         assert!(
-            text_of(&html)
-                .contains("dotnet restore --source https://nuget.example.com/v3/index.json"),
+            text.contains("dotnet add package MyPackage --version 1.0.0"),
             "{html}"
         );
-        // Each command gets a copy button, which reads `innerText` — so the
+        assert!(!text.contains("dotnet restore"), "{html}");
+        // Each step gets a copy button, which reads `innerText` — so the
         // command must be escaped exactly once or the clipboard gets entities.
-        assert_eq!(html.matches("class=\"copy\"").count(), 3, "{html}");
+        assert_eq!(html.matches("class=\"copy\"").count(), 4, "{html}");
         assert!(!html.contains("&amp;amp;"), "{html}");
+        assert!(text.contains("cd UseIt\ndotnet add package"), "{html}");
+        // Without the generated certificate, nothing about trusting one.
+        assert!(!html.contains("self-signed"), "{html}");
+        let self_signed = gallery_page(
+            &urls,
+            &page_of(&[]),
+            &GalleryView {
+                self_signed: true,
+                ..view("", 0, 20)
+            },
+        );
+        assert!(
+            self_signed.contains("self-signed certificate"),
+            "{self_signed}"
+        );
+        assert!(
+            self_signed.contains("/docs/clients/#trusting-the-default-certificate"),
+            "{self_signed}"
+        );
 
         // A search that finds nothing is a different situation and must not be
         // answered with onboarding instructions.
         let no_match = gallery_page(&urls, &page_of(&[]), &view("zzz", 0, 20));
         assert!(!no_match.contains("Your feed is live"), "{no_match}");
+    }
+
+    /// `L1-1`: the quick start stands in `README.md`, `docs/index.md` and on
+    /// this page. The page once kept a bare `dotnet restore` and an "API key"
+    /// after both documents had moved on, so the commands are compared here:
+    /// those of the quick-start block in `docs/index.md`, with its URL and key
+    /// placeholders, against the panel's, in order.
+    #[test]
+    fn the_first_run_panel_runs_the_documented_quick_start() {
+        let index = include_str!("../../../docs/index.md");
+        let start = index
+            .find("# No package yet? Make one.")
+            .expect("quick-start block");
+        let block = &index[start..];
+        let block = &block[..block.find("```").expect("end of the block")];
+        let documented: Vec<String> = block
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(|l| {
+                l.replace("https://localhost:5000/v3/index.json", "{index}")
+                    .replace("--api-key change-me", "--api-key <your-push-key>")
+            })
+            .collect();
+        let shown: Vec<String> = FIRST_RUN_STEPS
+            .iter()
+            .flat_map(|(_, _, cmd)| cmd.lines())
+            .map(|l| l.trim().to_string())
+            .collect();
+        assert_eq!(shown, documented);
+        // And the README walks through the same commands.
+        let readme = include_str!("../../../README.md").replace("\\\n  ", "");
+        for line in &documented {
+            let line = line
+                .replace("{index}", "https://localhost:5000/v3/index.json")
+                .replace("<your-push-key>", "change-me");
+            assert!(readme.contains(&line), "README lacks {line:?}");
+        }
     }
 
     #[test]

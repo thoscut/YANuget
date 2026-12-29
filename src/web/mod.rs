@@ -48,7 +48,7 @@ use crate::nuget::UrlBuilder;
 use admin::{
     admin_approve, admin_bulk, admin_dashboard, admin_delete, admin_disable, admin_enable,
     admin_file_delete, admin_gate, admin_package, admin_pin, admin_post, admin_promote,
-    admin_retention, admin_retention_run, admin_unpin,
+    admin_relist, admin_retention, admin_retention_run, admin_unpin,
 };
 use gallery::{
     gallery, package_detail, package_detail_version, package_icon, settings_page, stats_page,
@@ -274,6 +274,10 @@ fn feed_routes(state: AppState) -> Router {
                 admin_post(admin_promote),
             )
             .route("/admin/packages/{id}/{version}/pin", admin_post(admin_pin))
+            .route(
+                "/admin/packages/{id}/{version}/relist",
+                admin_post(admin_relist),
+            )
             .route(
                 "/admin/packages/{id}/{version}/unpin",
                 admin_post(admin_unpin),

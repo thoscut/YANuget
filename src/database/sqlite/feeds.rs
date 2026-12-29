@@ -281,7 +281,9 @@ pub(super) async fn admin_overview(
         "WITH per_id AS MATERIALIZED ( \
              SELECT MAX(p.id) AS id, fp.lower_id AS lower_id, COUNT(*) AS versions, \
                     COALESCE(SUM(fp.pending), 0) AS pending, \
-                    COALESCE(SUM(fp.flagged), 0) AS flagged \
+                    COALESCE(SUM(fp.flagged), 0) AS flagged, \
+                    COALESCE(SUM(fp.enabled = 0), 0) AS disabled, \
+                    COALESCE(SUM(fp.pinned), 0) AS pinned \
              FROM feed_packages fp JOIN packages p \
                ON p.lower_id = fp.lower_id AND p.normalized_version = fp.normalized_version \
              WHERE fp.feed = ?1 \
@@ -289,16 +291,18 @@ pub(super) async fn admin_overview(
          ), totals AS ( \
              SELECT COUNT(*) AS total, \
                     COALESCE(SUM(pending > 0), 0) AS total_pending, \
-                    COALESCE(SUM(flagged > 0), 0) AS total_flagged \
+                    COALESCE(SUM(flagged > 0), 0) AS total_flagged, \
+                    COALESCE(SUM(disabled > 0), 0) AS total_disabled \
              FROM per_id \
          ), page AS ( \
-             SELECT id, lower_id, versions, pending, flagged FROM per_id \
+             SELECT id, lower_id, versions, pending, flagged, disabled, pinned FROM per_id \
              WHERE ?2 = 'all' OR (?2 = 'pending' AND pending > 0) \
-                OR (?2 = 'flagged' AND flagged > 0) \
+                OR (?2 = 'flagged' AND flagged > 0) OR (?2 = 'disabled' AND disabled > 0) \
              ORDER BY pending > 0 DESC, flagged > 0 DESC, lower_id ASC LIMIT ?3 OFFSET ?4 \
          ) \
          SELECT totals.total, totals.total_pending, totals.total_flagged, \
-                page.id, page.versions, page.pending, page.flagged \
+                totals.total_disabled, page.id, page.versions, page.pending, page.flagged, \
+                page.disabled, page.pinned \
          FROM totals LEFT JOIN page ON 1 \
          ORDER BY page.pending > 0 DESC, page.flagged > 0 DESC, page.lower_id ASC",
     )
@@ -321,6 +325,8 @@ pub(super) async fn admin_overview(
             versions: r.try_get("versions")?,
             pending: r.try_get("pending")?,
             flagged: r.try_get("flagged")?,
+            disabled: r.try_get("disabled")?,
+            pinned: r.try_get("pinned")?,
         });
     }
     Ok(AdminOverview {
@@ -328,6 +334,7 @@ pub(super) async fn admin_overview(
         total: first.try_get("total")?,
         pending: first.try_get("total_pending")?,
         flagged: first.try_get("total_flagged")?,
+        disabled: first.try_get("total_disabled")?,
     })
 }
 
@@ -706,22 +713,48 @@ mod tests {
             .admin_overview(FEED, AdminFilter::All, 0, 10)
             .await
             .unwrap();
-        let row = |id: &str, versions, pending, flagged| AdminPackageSummary {
+        let row = |id: &str, versions, pending, flagged, disabled| AdminPackageSummary {
             id: id.into(),
             versions,
             pending,
             flagged,
+            disabled,
+            pinned: 0,
         };
         assert_eq!(
             all.packages,
             vec![
-                row("Gamma", 1, 1, 1),
-                row("Zed", 2, 1, 0),
-                row("Beta", 2, 0, 1),
-                row("Alpha", 2, 0, 0),
+                row("Gamma", 1, 1, 1, 0),
+                row("Zed", 2, 1, 0, 0),
+                row("Beta", 2, 0, 1, 0),
+                row("Alpha", 2, 0, 0, 1),
             ]
         );
         assert_eq!((all.total, all.pending, all.flagged), (4, 2, 2));
+        // `D1-5`: what is disabled stays findable, and what is pinned shows.
+        assert_eq!(all.disabled, 1);
+        let disabled = db
+            .admin_overview(FEED, AdminFilter::Disabled, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            disabled
+                .packages
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>(),
+            ["Alpha"]
+        );
+        assert_eq!(disabled.matching(AdminFilter::Disabled), 1);
+        assert!(db
+            .set_pinned(FEED, "beta", &NuGetVersion::parse("2.0.0").unwrap(), true)
+            .await
+            .unwrap());
+        let pinned = db
+            .admin_overview(FEED, AdminFilter::All, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(pinned.packages[2].pinned, 1);
 
         let ids = |o: &AdminOverview| o.packages.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let pending = db

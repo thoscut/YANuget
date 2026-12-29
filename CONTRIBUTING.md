@@ -133,6 +133,9 @@ then show on the pull request.
 - **Escape at every HTML sink.** The pages are built with `format!`, so
   nothing is escaped unless the code says so. `src/web/ui/escape.rs` holds the
   helpers and the rule for which one a value needs.
+- **The quick start stands three times**: in `README.md`, in `docs/index.md`
+  and on the first-run page of an empty feed (`src/web/ui/gallery.rs`).
+  Change all three; a test compares the page's commands with the docs'.
 - **Keep the web UI dependency-free.** The gallery loads no external CSS, fonts,
   scripts or images, and CI enforces the same for the docs site. Inline assets
   must be added to the CSP hash list in `src/web/ui/layout.rs`.

@@ -52,6 +52,9 @@ enum AdminAction {
     Pin(VersionArgs),
     /// Let retention consider a version again.
     Unpin(VersionArgs),
+    /// List an unlisted version again: a client's `nuget delete` only
+    /// unlists, and this undoes it.
+    Relist(VersionArgs),
     /// Remove a version from this feed for good.
     Delete(DeleteArgs),
 }
@@ -81,6 +84,7 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         AdminAction::Disable(t) => (Action::Disable, t),
         AdminAction::Pin(t) => (Action::Pin, t),
         AdminAction::Unpin(t) => (Action::Unpin, t),
+        AdminAction::Relist(t) => (Action::Relist, t),
         AdminAction::Delete(d) => {
             if !d.yes {
                 bail!("delete cannot be undone; add --yes to delete it");
@@ -98,13 +102,14 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         None
     };
 
-    let (prefix, config_key) = match &config {
+    let (prefix, config_key, feed_name) = match &config {
         Some(config) => feed_from_config(config, args.feed.as_deref())?,
         None => (
             args.feed
                 .as_deref()
                 .map_or(String::new(), |f| format!("/{f}")),
             None,
+            args.feed.clone(),
         ),
     };
     let key = key_given.or(config_key).context(
@@ -126,7 +131,10 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         (None, None) => unreachable!("loaded above when no --url is given"),
     };
 
-    let client = AdminClient::new(&format!("{base}{prefix}"), &key, certs)?;
+    let mut client = AdminClient::new(&format!("{base}{prefix}"), &key, certs)?;
+    if let Some(name) = &feed_name {
+        client = client.naming_feed(name);
+    }
     let line = client.run(action, &target.id, &target.version).await?;
     println!("{line}");
     Ok(())
@@ -174,12 +182,13 @@ fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<String>> {
     }
 }
 
-/// The feed's URL prefix on the server and its admin key, as the
-/// configuration defines them.
+/// The feed's URL prefix on the server, its admin key, and its name when
+/// there is more than the single implicit feed, as the configuration
+/// defines them.
 fn feed_from_config(
     config: &Config,
     feed: Option<&str>,
-) -> anyhow::Result<(String, Option<String>)> {
+) -> anyhow::Result<(String, Option<String>, Option<String>)> {
     let feeds = config.resolved_feeds()?;
     let chosen = match feed {
         Some(name) => feeds
@@ -197,7 +206,8 @@ fn feed_from_config(
             names(&feeds)
         ),
     };
-    Ok((chosen.prefix.clone(), chosen.admin_api_key.clone()))
+    let name = (feeds.len() > 1 || chosen.name != DEFAULT_FEED).then(|| chosen.name.clone());
+    Ok((chosen.prefix.clone(), chosen.admin_api_key.clone(), name))
 }
 
 fn names(feeds: &[yanuget::config::ResolvedFeed]) -> String {

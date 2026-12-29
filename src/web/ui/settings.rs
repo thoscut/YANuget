@@ -17,9 +17,9 @@ pub fn settings_page(urls: &UrlBuilder, config: &Config, feed: &crate::web::Feed
     let on_off = |b: bool| if b { "Enabled" } else { "Disabled" };
 
     let auth = if feed.auth.is_enabled() {
-        "Required (API key)"
+        "Required (push key)"
     } else {
-        "Open \u{2014} no API key set"
+        "Open \u{2014} no push key set"
     };
     let read_auth = if feed.read_auth.is_enabled() {
         "Required (credential)"
@@ -30,10 +30,14 @@ pub fn settings_page(urls: &UrlBuilder, config: &Config, feed: &crate::web::Feed
         Some(n) => human_size(n),
         None => "Unlimited".to_string(),
     };
+    // What a client's delete does; the admin area's Delete is another thing
+    // (it removes the version from the feed), so the row says whose it is.
     let delete_mode = if feed.hard_delete_enabled {
-        "Hard delete (removes files)"
+        "Removes the version and its files"
+    } else if feed.admin.is_enabled() {
+        "Unlists the version; list it again in the admin area"
     } else {
-        "Unlist (restorable)"
+        "Unlists the version; the push key can list it again"
     };
 
     let mut server = String::from("<div class=\"kv wide\">");
@@ -46,7 +50,7 @@ pub fn settings_page(urls: &UrlBuilder, config: &Config, feed: &crate::web::Feed
         "Overwrite existing version",
         feed.allow_overwrite.label(),
     ));
-    server.push_str(&kv("Delete behaviour", delete_mode));
+    server.push_str(&kv("Client delete (dotnet nuget delete)", delete_mode));
     // One line, so that "withheld until approved" never stands next to
     // "approval required: no".
     server.push_str(&kv(
@@ -280,7 +284,13 @@ mod tests {
         let config = crate::config::Config::default();
         let feed = feed_ctx(Some("super-secret"), Some("admin-secret"));
         let html = settings_page(&urls, &config, &feed);
-        assert!(html.contains("Required (API key)"));
+        assert!(html.contains("Required (push key)"));
+        // `D1-4`: the client's delete is told apart from the admin area's,
+        // and the way back is named.
+        assert!(
+            html.contains("Unlists the version; list it again in the admin area"),
+            "{html}"
+        );
         assert!(!html.contains("super-secret"));
         assert!(!html.contains("admin-secret"));
         assert!(html.contains("/admin")); // admin link present when configured

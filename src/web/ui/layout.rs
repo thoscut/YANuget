@@ -63,7 +63,7 @@ header .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px;paddin
 .logo{display:inline-flex;align-items:center;gap:10px;font-size:21px;font-weight:800;letter-spacing:-.01em;text-decoration:none}\
 .logo:hover{background:none;color:inherit}\
 .logo .box{fill:none;stroke:currentColor;stroke-width:3}.logo .tape{fill:var(--hivis)}\
-form.search{flex:1 1 300px;display:flex;gap:8px}\
+form.search{flex:1 1 300px;display:flex;gap:8px;min-width:0}\
 input[type=search]{flex:1;min-width:0;padding:9px 14px;border-radius:6px;border:2px solid var(--ctl);\
 background:var(--floor);color:var(--ink);font-size:16px;min-height:44px}\
 input[type=search]:focus{border-color:var(--ink)}\
@@ -82,7 +82,8 @@ h1.title{margin:0 0 6px;font-size:30px;font-weight:800;letter-spacing:-.01em;ove
 h2{margin:0 0 10px;font-size:19px;font-weight:750}\
 .card{margin:0 0 36px}\
 .meta,.muted{color:var(--pencil)}.meta{font-size:14px}\
-.crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil)}\
+.crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil);overflow-wrap:anywhere}\
+.muted code{overflow-wrap:anywhere}\
 .bar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px;margin:0 0 16px}\
 .bar h1{margin:0}\
 .sort{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:15px;color:var(--pencil)}\
@@ -159,6 +160,7 @@ pre code{font-size:inherit}\
 .install pre,.steps pre{white-space:pre-wrap;overflow-wrap:break-word}\
 .install .primary pre{background:var(--stock);border:2px solid var(--ink)}\
 .nw{white-space:nowrap}\
+.unit{display:none}\
 .attached{margin:0;padding:0;list-style:none;border-top:2px solid var(--ink)}\
 .attached li{padding:10px 0;border-bottom:1px solid var(--rule)}\
 .attached .id{font-weight:700;text-decoration:none}\
@@ -170,7 +172,7 @@ pre code{font-size:inherit}\
 .primary .copy{background:var(--hivis);color:var(--onhivis)}\
 .versions{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto;border-top:2px solid var(--ink)}\
 .versions li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 2px 0 14px;border-bottom:1px solid var(--rule);font-size:15px}\
-.versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--hivis)}\
+.versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--ink)}\
 .versions a{display:inline-flex;align-items:center;min-height:42px;font-weight:600;text-decoration:none}\
 .versions a[aria-current]{font-weight:800}\
 .readme{padding:22px 26px;background:var(--stock);border:1px solid var(--rule);border-radius:6px;\
@@ -239,7 +241,7 @@ background:var(--stock);border:2px solid var(--ink);border-radius:10px}\
 .vers thead th{padding:0 0 0 6px;border:0}.vers thead th:not(.pick){display:none}\
 .vers tbody tr{display:grid;grid-template-columns:2.75em minmax(0,1fr) auto auto;align-items:center;gap:10px 10px;\
 padding:12px 0;border-bottom:1px solid var(--rule)}\
-.vers td{padding:0;border:0}.vers td:last-child{grid-column:2/-1}\
+.vers td{padding:0;border:0}.vers td:last-child{grid-column:2/-1}.vers .unit{display:inline}\
 .plan thead{display:none}.plan tbody tr{display:block;padding:10px 0;border-bottom:1px solid var(--rule)}\
 .plan td{display:inline;padding:0 10px 0 0;border:0}.plan td:nth-child(4){display:block;padding:2px 0}\
 .bulk .to{flex-basis:100%;padding-left:0;border-left:0}.bulk .danger{margin-left:0}}\
@@ -465,7 +467,7 @@ pub fn error_page(
         ),
         StatusCode::UNAUTHORIZED => (
             "Sign-in required",
-            "This feed requires credentials to browse. Use the API key configured \
+            "This feed requires credentials to browse. Use the read key configured \
              for reading it.",
         ),
         StatusCode::BAD_REQUEST => (
@@ -549,6 +551,22 @@ mod tests {
         assert!(!admin.contains("for reading"), "{admin}");
         let read = error_page(&urls, StatusCode::UNAUTHORIZED, false, false, None);
         assert!(read.contains("for reading"), "{read}");
+    }
+
+    /// `D1-1`, `D1-10`, `D1-11`: the search form may shrink below its
+    /// content (at 320 px its button stuck out by 20 px), long ids in
+    /// breadcrumbs and hints wrap, and the selected version is marked in a
+    /// colour with contrast on the light page (the yellow bar had 1.46:1).
+    #[test]
+    fn narrow_screens_and_light_pages_keep_their_contrast_and_width() {
+        assert!(STYLE.contains("form.search{flex:1 1 300px;display:flex;gap:8px;min-width:0}"));
+        assert!(STYLE.contains(
+            ".crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil);overflow-wrap:anywhere}"
+        ));
+        assert!(STYLE.contains(".muted code{overflow-wrap:anywhere}"));
+        assert!(STYLE.contains(
+            ".versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--ink)}"
+        ));
     }
 
     #[test]
@@ -654,7 +672,7 @@ mod tests {
 
         let first_run = gallery_page(&urls, &page_of(&[]), &view("", 0, 20));
         assert!(
-            first_run.contains("aria-label=\"Copy the command to push a package\" hidden>"),
+            first_run.contains("aria-label=\"Copy the commands to push the package\" hidden>"),
             "{first_run}"
         );
     }

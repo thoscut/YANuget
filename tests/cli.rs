@@ -117,6 +117,45 @@ async fn admin_acts_on_the_local_server_by_the_name_it_serves() {
         text(&approve)
     );
     assert!(served(port, "gated").await, "approved, yet not served");
+    // `P1-10`: approving it again changes nothing, and says so, naming the
+    // feed.
+    let again = yanuget_command()
+        .arg("--config")
+        .arg(&config)
+        .args(["admin", "--feed", "gated", "approve", "Cli.Pkg", "1.0.0"])
+        .output()
+        .await
+        .unwrap();
+    assert!(again.status.success(), "{}", text(&again));
+    assert!(
+        text(&again).contains("Cli.Pkg 1.0.0 was already approved in feed gated"),
+        "{}",
+        text(&again)
+    );
+
+    // `D1-4`: a client's delete unlists; `admin relist` lists it again.
+    let unlist = client(port)
+        .delete(format!(
+            "http://nuget.test:{port}/gated/api/v2/package/Cli.Pkg/1.0.0"
+        ))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert!(unlist.status().is_success(), "{}", unlist.status());
+    let relist = yanuget_command()
+        .arg("--config")
+        .arg(&config)
+        .args(["admin", "--feed", "gated", "relist", "Cli.Pkg", "1.0.0"])
+        .output()
+        .await
+        .unwrap();
+    assert!(relist.status.success(), "{}", text(&relist));
+    assert!(
+        text(&relist).contains("listed Cli.Pkg 1.0.0 in feed gated"),
+        "{}",
+        text(&relist)
+    );
 
     // Two feeds, and none named: the command does not guess.
     let unnamed = yanuget_command()

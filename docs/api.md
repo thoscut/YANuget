@@ -545,7 +545,7 @@ username, the admin key as the password). Lets an operator moderate versions
 from the browser.
 
 ```
-GET  /admin[?filter=pending|flagged]               # dashboard, pending first, paged
+GET  /admin[?filter=pending|flagged|disabled]      # dashboard, pending first, paged
 GET  /admin/packages/{id}                          # versions + actions
 POST /admin/packages/{id}                          # one action on several versions
 POST /admin/packages/{id}/{version}/disable        # withhold a version
@@ -555,6 +555,7 @@ POST /admin/packages/{id}/{version}/approve        # clear the pending gate
 POST /admin/packages/{id}/{version}/promote        # add to the next ring
 POST /admin/packages/{id}/{version}/pin            # keep it from retention
 POST /admin/packages/{id}/{version}/unpin          # let retention decide again
+POST /admin/packages/{id}/{version}/relist         # list an unlisted version again
 POST /admin/packages/{id}/{version}/files/{name}/delete  # detach a file
 GET  /admin/retention                              # rules, last run, next cleanup's plan
 POST /admin/retention/run                          # delete exactly the plan shown
@@ -572,9 +573,13 @@ it, the shared payload, sidecars and indexed symbols are hard-deleted too.
 `approve` clears the pending gate on a version in a `requires_approval` feed.
 `promote` adds the version to the feed named by this feed's `promotes_to`
 (landing pending if that ring also gates) — the release-ring step; it requires
-the version to be a member of the current feed. The POST actions return
-`303 See Other` back to the package page; without credentials they return `401`
-with a `WWW-Authenticate: Basic` challenge.
+the version to be a member of the current feed. `relist` undoes a client's
+unlist, like the push key's `POST /api/v2/package/{id}/{version}`. The POST
+actions return `303 See Other` back to the package page (to the dashboard
+after a delete of the last version); without credentials they return `401`
+with a `WWW-Authenticate: Basic` challenge. The `Location` of a one-version
+action names it, `?done={action}&v={version}`, with `&same=1` when the version
+already was in that state and nothing changed; the page then says which.
 
 After a `promote`, `copy` or `move` the package page says what happened in the
 target: added, added but **pending** there (with a link to the target's admin

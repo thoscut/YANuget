@@ -24,7 +24,17 @@ use yanuget::web::{self, AppState, FeedMeta};
     about = "A fast, streaming NuGet v3 server",
     long_about = "A fast, streaming NuGet v3 server.\n\n\
                   Run without a command to start the server; the commands below \
-                  maintain it. `yanuget config check` tests a configuration first."
+                  maintain it. `yanuget config check` tests a configuration first.",
+    after_help = concat!(
+        "First start: YANUGET_API_KEY=<long random key> yanuget\n\
+         then open the gallery URL it prints, which shows the commands that add the feed \
+         and push a package. Without a push key, anyone who can reach the port may push \
+         and delete.\n\n\
+         Documentation: /docs/ on the running server, or \
+         https://github.com/thoscut/yanuget/tree/v",
+        env!("CARGO_PKG_VERSION"),
+        "/docs"
+    )
 )]
 struct Cli {
     /// Path to a TOML configuration file. Environment variables (`YANUGET_*`)
@@ -54,7 +64,7 @@ enum Command {
     /// directory. The server must be stopped.
     Restore(RestoreArgs),
     /// Act on a version through a running server's admin area: promote,
-    /// approve, enable, disable, pin, unpin or delete.
+    /// approve, enable, disable, pin, unpin, relist or delete.
     Admin(Box<cli::AdminArgs>),
     /// Work with the configuration without starting the server.
     Config(cli::ConfigArgs),
@@ -217,7 +227,7 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
         if feed.api_keys.is_empty() {
             tracing::warn!(
                 feed = %feed.name,
-                "no API key configured — package push and delete are UNAUTHENTICATED for this feed"
+                "no push key configured — package push and delete are UNAUTHENTICATED for this feed"
             );
         }
         warn_short_keys(feed);
@@ -341,6 +351,13 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
                 first_in.as_secs() / 60,
                 feed.prefix
             );
+            // The admin page says when, not only how often.
+            let after = |d: Duration| {
+                jiff::SignedDuration::try_from(d)
+                    .ok()
+                    .and_then(|d| jiff::Timestamp::now().checked_add(d).ok())
+            };
+            cleanup.set_next(after(first_in));
             background.push(tokio::spawn(async move {
                 // `interval_hours` comes from configuration as a `u64`; the
                 // multiplication into seconds would overflow (a panic in debug,
@@ -355,6 +372,7 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
                         _ = tick.tick() => {}
                         _ = shutdown.changed() => break,
                     }
+                    cleanup.set_next(after(period));
                     // Not raced against shutdown: dropping a sweep mid-way
                     // abandons it at whatever await it reached, between a
                     // version's files and its rows. It checks for shutdown
@@ -551,7 +569,7 @@ fn banner(
     if unauthenticated {
         let _ = write!(
             out,
-            "\n  {warn}!{off}  No API key configured \u{2014} push and delete are open to anyone \
+            "\n  {warn}!{off}  No push key configured \u{2014} push and delete are open to anyone \
              who can reach this port.\n     Set {bold}YANUGET_API_KEY{off} to require one.\n"
         );
     }
@@ -1055,6 +1073,20 @@ mod tests {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::path::Path;
 
+    /// `L1-12`: `--help` says how a first start goes and where the
+    /// documentation is.
+    #[test]
+    fn help_shows_the_first_start_and_the_docs() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("First start: YANUGET_API_KEY="), "{help}");
+        assert!(help.contains("/docs/ on the running server"), "{help}");
+        assert!(
+            help.contains(concat!("tree/v", env!("CARGO_PKG_VERSION"), "/docs")),
+            "{help}"
+        );
+    }
+
     fn render(addr: SocketAddr, feeds: &[&str], unauthenticated: bool) -> String {
         banner(
             "https",
@@ -1209,8 +1241,8 @@ mod tests {
     #[test]
     fn an_unauthenticated_feed_is_called_out() {
         let addr = SocketAddr::from(([127, 0, 0, 1], 5000));
-        assert!(render(addr, &["default"], true).contains("No API key configured"));
-        assert!(!render(addr, &["default"], false).contains("No API key configured"));
+        assert!(render(addr, &["default"], true).contains("No push key configured"));
+        assert!(!render(addr, &["default"], false).contains("No push key configured"));
     }
 
     #[test]

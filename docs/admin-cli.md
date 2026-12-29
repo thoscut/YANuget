@@ -18,11 +18,16 @@ yanuget admin --feed production approve Contoso.Utils 1.4.0
 | `approve ID VERSION` | Release a version that is pending in this feed. |
 | `disable` / `enable ID VERSION` | Hide a version from clients, or show it again. |
 | `pin` / `unpin ID VERSION` | Keep a version from retention, or let it go. |
+| `relist ID VERSION` | List a version a client's `nuget delete` unlisted. |
 | `delete ID VERSION --yes` | Remove the version from this feed. Cannot be undone. |
 
 Each prints one line on success and exits `0`; on failure it prints the
 server's reason (`this feed has no promotion target`, the target's license
-policy, …) and exits `1`. A promotion into a feed with `requires_approval`
+policy, …) and exits `1`. The line names the feed when there are several
+(`approved Contoso.Utils 1.4.0 in feed production`), and says when nothing
+changed because the version already was in that state
+(`Contoso.Utils 1.4.0 was already approved in feed production; nothing
+changed`, still exit `0`). A promotion into a feed with `requires_approval`
 says that the version is pending there.
 
 ### Which server, which key

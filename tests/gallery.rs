@@ -38,7 +38,9 @@ async fn gallery_lists_and_details_packages() {
     let body = detail.text().await.unwrap();
     // Each flag sits on one line with its value (`.nw`); the text is unchanged.
     assert!(
-        body.contains("choco install Web.Ui.Pkg <span class=\"nw\">--version 1.2.3</span>"),
+        body.contains(
+            "choco install Web.<wbr>Ui.<wbr>Pkg <span class=\"nw\">--version 1.2.3</span>"
+        ),
         "{body}"
     );
     assert!(body.contains("Newtonsoft.Json")); // dependency rendered
@@ -157,6 +159,111 @@ async fn admin_selection_disables_then_deletes_a_whole_package() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+}
+
+/// The admin page as the admin sees it at `path`.
+async fn admin_html(server: &TestServer, path: &str) -> String {
+    let resp = server
+        .client
+        .get(server.url(path))
+        .basic_auth("admin", Some(ADMIN_KEY))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{path}: {}", resp.status());
+    resp.text().await.unwrap()
+}
+
+/// `D1-3`, `D1-4`: each action on a version says what it did where it leads
+/// back to, or that nothing changed; an unlisted version can be listed again
+/// from the admin area; and a delete of the last version is named on the
+/// dashboard.
+#[tokio::test]
+async fn admin_actions_say_what_they_did() {
+    let server = spawn_admin().await;
+    for v in ["1.0.0", "2.0.0"] {
+        push_multipart(&server, API_KEY, build_nupkg("Notice.Pkg", v, b"n")).await;
+    }
+    let act = |path: &'static str| admin_action(&server, path);
+    let location = |resp: &reqwest::Response| {
+        assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+        resp.headers()["location"].to_str().unwrap().to_string()
+    };
+
+    let disable = act("/admin/packages/notice.pkg/1.0.0/disable").await;
+    let to = location(&disable);
+    assert_eq!(to, "/admin/packages/notice.pkg?done=disable&v=1.0.0");
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            "<p class=\"notice\" role=\"status\">Disabled Notice.Pkg 1.0.0: clients can no \
+             longer see or download it.</p>"
+        ),
+        "{page}"
+    );
+    let again = act("/admin/packages/notice.pkg/1.0.0/disable").await;
+    let page = admin_html(&server, &location(&again)).await;
+    assert!(
+        page.contains("Notice.Pkg 1.0.0 was already disabled; nothing changed."),
+        "{page}"
+    );
+    // A link whose claim the table contradicts shows nothing.
+    let page = admin_html(&server, "/admin/packages/notice.pkg?done=enable&v=1.0.0").await;
+    assert!(!page.contains("role=\"status\">Enabled"), "{page}");
+
+    // A client's delete unlists; the row then offers to list it again.
+    let unlist = server
+        .client
+        .delete(server.url("/api/v2/package/Notice.Pkg/2.0.0"))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert!(unlist.status().is_success(), "{}", unlist.status());
+    let page = admin_html(&server, "/admin/packages/notice.pkg").await;
+    assert!(
+        page.contains("/admin/packages/notice.pkg/2.0.0/relist"),
+        "{page}"
+    );
+    assert!(
+        page.contains("List again<span class=\"vh\"> 2.0.0</span>"),
+        "{page}"
+    );
+    let relist = act("/admin/packages/notice.pkg/2.0.0/relist").await;
+    let page = admin_html(&server, &location(&relist)).await;
+    assert!(page.contains("Listed Notice.Pkg 2.0.0 again"), "{page}");
+    assert!(!page.contains("/2.0.0/relist"), "{page}");
+    let search: serde_json::Value = server
+        .client
+        .get(server.url("/v3/search?q=notice.pkg"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search["data"][0]["version"], "2.0.0", "{search}");
+
+    // Delete: on the package page while versions remain, then on the
+    // dashboard.
+    let delete = act("/admin/packages/notice.pkg/2.0.0/delete").await;
+    let page = admin_html(&server, &location(&delete)).await;
+    assert!(
+        page.contains("Deleted Notice.Pkg 2.0.0 from this feed."),
+        "{page}"
+    );
+    let delete = act("/admin/packages/notice.pkg/1.0.0/delete").await;
+    let to = location(&delete);
+    assert_eq!(to, "/admin?done=delete&v=1.0.0&id=notice.pkg");
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains("Deleted notice.pkg 1.0.0 from this feed."),
+        "{page}"
+    );
+    // The dashboard does not claim a delete of a version the feed holds.
+    push_multipart(&server, API_KEY, build_nupkg("Kept.Pkg", "1.0.0", b"k")).await;
+    let page = admin_html(&server, "/admin?done=delete&v=1.0.0&id=kept.pkg").await;
+    assert!(!page.contains("Deleted"), "{page}");
 }
 
 #[tokio::test]
@@ -687,7 +794,7 @@ async fn settings_page_shows_policy_without_secrets() {
     assert!(resp.status().is_success());
     let body = resp.text().await.unwrap();
     assert!(body.contains("Settings"));
-    assert!(body.contains("Required (API key)"));
+    assert!(body.contains("Required (push key)"));
     assert!(body.contains("Keep newest stable"));
     assert!(body.contains("7"));
     // The actual API key must never appear on the unauthenticated page.

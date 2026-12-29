@@ -32,9 +32,9 @@ mod settings;
 mod stats;
 
 pub use admin::{
-    admin_dashboard_page, admin_package_page, admin_retention_page, AdminPackageExtras,
-    DashboardView, ReportView, RetentionNotice, RetentionView, TransferNotice, TransferOp,
-    VersionReport, CSRF_FIELD,
+    admin_dashboard_page, admin_package_page, admin_retention_page, ActionNotice,
+    AdminPackageExtras, DashboardView, ReportView, RetentionNotice, RetentionView, TransferNotice,
+    TransferOp, VersionOp, VersionReport, CSRF_FIELD,
 };
 pub use escape::escape_html;
 pub use gallery::{
@@ -189,7 +189,9 @@ mod tests {
         // list without markers).
         let html = gallery_page(&urls, &page_of(&[]), &view("", 0, 20));
         assert!(
-            html.contains("<ol class=\"card steps\" role=\"list\"><li><h2>Add this feed</h2>"),
+            html.contains(
+                "<ol class=\"card steps\" role=\"list\"><li><h2>No package yet? Make one</h2>"
+            ),
             "{html}"
         );
         assert!(STYLE.contains("counter-increment:step"));

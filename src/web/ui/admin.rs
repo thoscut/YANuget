@@ -20,15 +20,17 @@ const ADMIN_NAV: Nav<'static> = Nav {
 
 /// What the admin dashboard was asked to show: a filter and a page.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct DashboardView {
+pub struct DashboardView<'a> {
     pub filter: AdminFilter,
     pub skip: i64,
     pub take: i64,
     /// The configured page size (`gallery_page_size`).
     pub default_take: i64,
+    /// What a delete of a package's last version did, right after one.
+    pub notice: Option<&'a ActionNotice>,
 }
 
-impl DashboardView {
+impl DashboardView<'_> {
     /// The dashboard's URL with `filter`, from `skip`, escaped for an
     /// attribute. The defaults are left out, so plain `/admin` stays the
     /// address of the first page of everything.
@@ -68,7 +70,10 @@ pub fn admin_dashboard_page(
         "<a href=\"{}\">Retention: preview and clean up</a>",
         escape_html(&urls.app("/admin/retention"))
     );
-    let bar = format!("<div class=\"bar\"><h1 class=\"title\">Admin</h1>{retention}</div>");
+    let bar = format!(
+        "<div class=\"bar\"><h1 class=\"title\">Admin</h1>{retention}</div>{}",
+        view.notice.map(ActionNotice::render).unwrap_or_default()
+    );
     if overview.total == 0 {
         let body = format!("{bar}<p class=\"muted\">No packages published yet.</p>");
         return layout(urls, "Admin \u{2014} YANuget", ADMIN_NAV, &body);
@@ -80,6 +85,7 @@ pub fn admin_dashboard_page(
         (AdminFilter::All, "All"),
         (AdminFilter::Pending, "Pending"),
         (AdminFilter::Flagged, "Flagged"),
+        (AdminFilter::Disabled, "Disabled"),
     ] {
         let current = if filter == view.filter {
             " aria-current=\"true\""
@@ -112,6 +118,7 @@ pub fn admin_dashboard_page(
             let empty = match view.filter {
                 AdminFilter::Pending => "No version waits for approval",
                 AdminFilter::Flagged => "No version is flagged",
+                AdminFilter::Disabled => "No version is disabled",
                 AdminFilter::All => "No packages",
             };
             (
@@ -139,6 +146,22 @@ pub fn admin_dashboard_page(
                     badges,
                     " <span class=\"badge flag\" title=\"policy\">{} flagged</span>",
                     group_digits(p.flagged)
+                );
+            }
+            // What clients cannot have and what retention keeps, so neither
+            // drops out of sight once set.
+            if p.disabled > 0 {
+                let _ = write!(
+                    badges,
+                    " <span class=\"badge un\">{} disabled</span>",
+                    group_digits(p.disabled)
+                );
+            }
+            if p.pinned > 0 {
+                let _ = write!(
+                    badges,
+                    " <span class=\"badge pin\">{} pinned</span>",
+                    group_digits(p.pinned)
                 );
             }
             let _ = write!(
@@ -190,6 +213,7 @@ pub fn admin_dashboard_page(
         AdminFilter::All => String::new(),
         AdminFilter::Pending => ": pending".into(),
         AdminFilter::Flagged => ": flagged".into(),
+        AdminFilter::Disabled => ": disabled".into(),
     };
     let title = if current > 1 && !overview.packages.is_empty() {
         format!("Admin{filtered}, page {current} of {pages} \u{2014} YANuget")
@@ -209,6 +233,8 @@ pub struct AdminPackageExtras<'a> {
     pub in_target: &'a [(String, bool)],
     /// What the last copy, move or promotion did, right after one.
     pub notice: Option<&'a TransferNotice>,
+    /// What the last action on one version did, right after one.
+    pub action: Option<&'a ActionNotice>,
     /// The other feeds this admin may copy or move versions into; with none,
     /// the page offers neither.
     pub transfer_targets: &'a [String],
@@ -400,6 +426,100 @@ impl TransferNotice {
     }
 }
 
+/// An action on one version from a row of the admin page (or `yanuget
+/// admin`), as the notice after it names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionOp {
+    Approve,
+    Enable,
+    Disable,
+    Pin,
+    Unpin,
+    Relist,
+    Delete,
+}
+
+impl VersionOp {
+    /// The query value that names this action: its route's last segment.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "approve",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+            Self::Pin => "pin",
+            Self::Unpin => "unpin",
+            Self::Relist => "relist",
+            Self::Delete => "delete",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "approve" => Self::Approve,
+            "enable" => Self::Enable,
+            "disable" => Self::Disable,
+            "pin" => Self::Pin,
+            "unpin" => Self::Unpin,
+            "relist" => Self::Relist,
+            "delete" => Self::Delete,
+            _ => return None,
+        })
+    }
+
+    /// The state the action leaves a version in, as in "was already …".
+    fn past(self) -> &'static str {
+        match self {
+            Self::Approve => "approved",
+            Self::Enable => "enabled",
+            Self::Disable => "disabled",
+            Self::Pin => "pinned",
+            Self::Unpin => "unpinned",
+            Self::Relist => "listed",
+            Self::Delete => "deleted",
+        }
+    }
+}
+
+/// What an action on one version did, shown at the top of the page the
+/// action leads back to: the package's, or the dashboard after the last
+/// version went. Without it a click on Disable came back to the same page
+/// with only a badge changed somewhere in the table, and a delete to a list
+/// one row shorter.
+#[derive(Debug, Clone)]
+pub struct ActionNotice {
+    pub op: VersionOp,
+    /// The id, as published where the page knows it.
+    pub id: String,
+    /// The normalized version.
+    pub version: String,
+    /// The version already was what the action makes it: nothing changed.
+    pub unchanged: bool,
+}
+
+impl ActionNotice {
+    pub fn render(&self) -> String {
+        let what = format!("{} {}", escape_html(&self.id), escape_html(&self.version));
+        let text = if self.unchanged {
+            format!("{what} was already {}; nothing changed.", self.op.past())
+        } else {
+            match self.op {
+                VersionOp::Approve => format!("Approved {what}: clients can see it now."),
+                VersionOp::Enable => format!("Enabled {what}: clients can download it again."),
+                VersionOp::Disable => {
+                    format!("Disabled {what}: clients can no longer see or download it.")
+                }
+                VersionOp::Pin => format!("Pinned {what}: retention never deletes it."),
+                VersionOp::Unpin => format!("Unpinned {what}: retention may delete it again."),
+                VersionOp::Relist => {
+                    format!("Listed {what} again: it shows in search and version lists.")
+                }
+                VersionOp::Delete => format!("Deleted {what} from this feed."),
+            }
+        };
+        format!("<p class=\"notice\" role=\"status\">{text}</p>")
+    }
+}
+
 /// The per-package admin page: every version (incl. disabled, pending and
 /// flagged) with moderation actions.
 ///
@@ -434,10 +554,16 @@ pub fn admin_package_page(
         "<input type=\"hidden\" name=\"{CSRF_FIELD}\" value=\"{}\">",
         escape_html(csrf_token)
     );
+    // Every row has the same buttons, so each carries its version, unseen,
+    // in its name: a screen reader's list of buttons (or "click Delete" to
+    // voice control) otherwise offers seven alike. The visible label stays
+    // the start of the name.
     let button = |v: &str, op: &str, label: &str| {
         format!(
-            "<form method=\"post\" action=\"{}\">{csrf}<button type=\"submit\">{label}</button></form>",
-            action(v, op)
+            "<form method=\"post\" action=\"{}\">{csrf}<button type=\"submit\">{label}\
+             <span class=\"vh\"> {}</span></button></form>",
+            action(v, op),
+            escape_html(v),
         )
     };
 
@@ -490,7 +616,7 @@ pub fn admin_package_page(
                 let _ = write!(
                     actions,
                     "<form method=\"post\" action=\"{}\">{csrf}{build}\
-                     <button type=\"submit\">Approve</button></form>",
+                     <button type=\"submit\">Approve<span class=\"vh\"> {dv}</span></button></form>",
                     action(&v, "approve")
                 );
             } else {
@@ -499,7 +625,7 @@ pub fn admin_package_page(
                 let _ = write!(
                     actions,
                     "<form method=\"post\" action=\"{a}\" data-confirm=\"{confirm}\">{csrf}{build}\
-                     <button type=\"submit\">Approve</button></form>",
+                     <button type=\"submit\">Approve<span class=\"vh\"> {dv}</span></button></form>",
                     a = action(&v, "approve"),
                     confirm = escape_html(&format!(
                         "The internalizer report of {id} {v} does not match the package: {}. \
@@ -540,6 +666,11 @@ pub fn admin_package_page(
         } else {
             actions.push_str(&button(&v, "enable", "Enable"));
         }
+        // An unlisted version (a client's `nuget delete`) comes back here,
+        // rather than only through the push key's raw relist request.
+        if !p.listed {
+            actions.push_str(&button(&v, "relist", "List again"));
+        }
         if fv.pinned {
             actions.push_str(&button(&v, "unpin", "Unpin"));
         } else {
@@ -571,7 +702,7 @@ pub fn admin_package_page(
         let _ = write!(
             actions,
             "<form class=\"del\" method=\"post\" action=\"{a}\" data-confirm=\"{confirm}\">{csrf}\
-             <button type=\"submit\" class=\"danger\">Delete</button></form>",
+             <button type=\"submit\" class=\"danger\">Delete<span class=\"vh\"> {dv}</span></button></form>",
             a = action(&v, "delete"),
             confirm = escape_html(&confirm),
         );
@@ -610,7 +741,7 @@ pub fn admin_package_page(
             "<tr{off}><td class=\"pick\"><input type=\"checkbox\" name=\"v\" value=\"{dv}\" \
              form=\"bulk\" aria-label=\"Select {dv}\"></td>\
              <td>{pre}<span class=\"nw\">{dv}</span>{notes}</td><td>{status}</td>\
-             <td class=\"muted\">{dl}</td>\
+             <td class=\"muted\">{dl}<span class=\"unit\"> download{dls}</span></td>\
              <td><div class=\"actions\">{actions}</div></td></tr>",
             pre = if p.is_prerelease() {
                 "<span class=\"badge pre\">prerelease</span> "
@@ -618,6 +749,7 @@ pub fn admin_package_page(
                 ""
             },
             dl = group_digits(p.downloads as i64),
+            dls = plural(p.downloads as i64),
             off = if p.enabled { "" } else { " class=\"off\"" },
         );
     }
@@ -688,8 +820,8 @@ pub fn admin_package_page(
 
     let body = format!(
         "<nav class=\"crumbs\" aria-label=\"Breadcrumb\">\
-         <a href=\"{admin}\">Admin</a> <span aria-hidden=\"true\">/</span> <span>{eid}</span></nav>\
-         <div class=\"bar\"><h1 class=\"title\">{eid}</h1>\
+         <a href=\"{admin}\">Admin</a> <span aria-hidden=\"true\">/</span> <span>{eid_breaks}</span></nav>\
+         <div class=\"bar\"><h1 class=\"title\">{eid_breaks}</h1>\
          <a href=\"{gallery}\">Open in the gallery</a></div>{notice}\
          <p class=\"muted\">Disabled and pending versions are hidden from clients and not \
          downloadable. A pinned version is never deleted by retention. Delete removes this \
@@ -701,8 +833,12 @@ pub fn admin_package_page(
          <tbody>{rows}</tbody></table></div>{bulk}</div>{reports}{files}",
         admin = escape_html(&urls.app("/admin")),
         gallery = escape_html(&urls.app(&format!("/packages/{}", enc_path(&lower)))),
-        eid = escape_html(id),
-        notice = extras.notice.map(|n| n.render(id)).unwrap_or_default(),
+        eid_breaks = escape_html(id).replace('.', ".<wbr>"),
+        notice = extras
+            .notice
+            .map(|n| n.render(id))
+            .or_else(|| extras.action.map(ActionNotice::render))
+            .unwrap_or_default(),
         reports = admin_reports(id, extras),
         files = admin_files(urls, id, extras, &csrf),
     );
@@ -962,6 +1098,10 @@ pub struct RetentionView<'a> {
     pub rules: &'a crate::config::RetentionConfig,
     pub last: Option<crate::retention::Report>,
     pub running: bool,
+    /// When the scheduled sweep runs next, when there is one.
+    pub next_run: Option<jiff::Timestamp>,
+    /// The time the page is rendered at, for "in 14 min".
+    pub now: jiff::Timestamp,
     /// The next cleanup's plan, when there are rules to plan with.
     pub preview: Option<&'a crate::retention::Preview>,
     pub csrf_token: &'a str,
@@ -1029,12 +1169,29 @@ pub fn admin_retention_page(urls: &UrlBuilder, view: &RetentionView) -> String {
         "Ids never pruned",
         &id_prefix_list(&rules.exclude_id_prefixes),
     ));
+    // When the scheduled sweep comes next, and how soon: the first one runs
+    // minutes after a start, which "every 24 h" alone read as "tomorrow".
+    let scheduled = rules.enabled && rules.interval_hours > 0;
+    let next_run = view.next_run.filter(|_| scheduled).map(|at| {
+        let minutes = ((at.as_second() - view.now.as_second()).max(0) as u64).div_ceil(60);
+        let soon = if minutes < 120 {
+            format!("in {minutes} min")
+        } else {
+            format!("in {} h", minutes / 60)
+        };
+        (
+            format!("{} UTC ({soon})", at.strftime("%Y-%m-%d %H:%M")),
+            minutes,
+        )
+    });
     kv_rows.push_str(&kv(
         "Scheduled cleanup",
-        &if rules.enabled && rules.interval_hours > 0 {
-            format!("Every {} h", rules.interval_hours)
-        } else {
-            "Off".to_string()
+        &match (&next_run, scheduled) {
+            (Some((when, _)), _) => {
+                format!("Every {} h; the next at {when}", rules.interval_hours)
+            }
+            (None, true) => format!("Every {} h", rules.interval_hours),
+            (None, false) => "Off".to_string(),
         },
     ));
     kv_rows.push_str(&kv(
@@ -1162,6 +1319,20 @@ pub fn admin_retention_page(urls: &UrlBuilder, view: &RetentionView) -> String {
         _ => String::new(),
     };
 
+    let next_heading = match &next_run {
+        Some((when, _)) => format!("Next cleanup: {}", escape_html(when)),
+        None if rules.enabled => "Next cleanup: only when started here".to_string(),
+        None => "Next cleanup".to_string(),
+    };
+    // Within the hour, and with something to delete: said above the list.
+    let imminent = match (&next_run, view.preview) {
+        (Some((_, minutes)), Some(plan)) if *minutes < 60 && !plan.planned.is_empty() => format!(
+            "<p class=\"notice warn\">The scheduled cleanup deletes the versions listed \
+             below in {minutes} min. Pin a version to keep it, or set \
+             <code>interval_hours = 0</code> and restart to stop the schedule.</p>"
+        ),
+        _ => String::new(),
+    };
     let body = format!(
         "<nav class=\"crumbs\" aria-label=\"Breadcrumb\">\
          <a href=\"{admin}\">Admin</a> <span aria-hidden=\"true\">/</span> <span>Retention</span></nav>\
@@ -1172,7 +1343,7 @@ pub fn admin_retention_page(urls: &UrlBuilder, view: &RetentionView) -> String {
          kept, and pinned versions are kept whatever the rules say. The rules count only what \
          clients can download: pending and disabled versions are neither counted nor \
          deleted.</p>{last}</div>\
-         <div class=\"card\"><h2>Next cleanup</h2>{next}</div>{pinned}",
+         <div class=\"card\"><h2>{next_heading}</h2>{imminent}{next}</div>{pinned}",
         admin = escape_html(&urls.app("/admin")),
     );
     layout(urls, "Retention \u{2014} YANuget", ADMIN_NAV, &body)
@@ -1184,6 +1355,99 @@ mod tests {
     use crate::web::ui::fixtures::{dashboard, feed_version, overview_of, sample, text_of};
     use crate::web::ui::layout::COPY_SCRIPT_BODY;
     use crate::web::ui::package::{detail_page, Detail};
+
+    /// `D1-5`: disabled and pinned versions show on the dashboard, and the
+    /// disabled have a filter of their own.
+    #[test]
+    fn the_dashboard_shows_disabled_and_pinned_versions() {
+        let urls = UrlBuilder::new("https://host");
+        let mut overview = overview_of(&[("Off.Pkg", 2, 0, 0)]);
+        overview.packages[0].disabled = 1;
+        overview.packages[0].pinned = 2;
+        overview.disabled = 1;
+        let html = admin_dashboard_page(&urls, &overview, &dashboard(AdminFilter::Disabled, 0, 20));
+        assert!(
+            html.contains(
+                "<span class=\"badge un\">1 disabled</span> \
+                 <span class=\"badge pin\">2 pinned</span>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                "<a href=\"/admin?filter=disabled\" aria-current=\"true\">Disabled (1)</a>"
+            ),
+            "{html}"
+        );
+        assert!(
+            html.contains("<title>Admin: disabled \u{2014} YANuget</title>"),
+            "{html}"
+        );
+    }
+
+    /// `D1-2`, `D1-10`: every row's buttons carry the version in their
+    /// names, unseen; the download count says what it counts where the
+    /// column heads are hidden; a long id may break after its dots.
+    #[test]
+    fn row_buttons_name_their_version() {
+        let urls = UrlBuilder::new("https://host");
+        let mut unlisted = sample();
+        unlisted.listed = false;
+        let versions = vec![feed_version(unlisted, true, false)];
+        let html = admin_package_page(
+            &urls,
+            "Contoso.Utils",
+            &versions,
+            &AdminPackageExtras::default(),
+            "tok",
+        );
+        for label in ["Approve", "Disable", "Pin", "List again", "Delete"] {
+            assert!(
+                html.contains(&format!("{label}<span class=\"vh\"> 1.0.0</span></button>")),
+                "{label}: {html}"
+            );
+        }
+        assert!(
+            html.contains("<span class=\"unit\"> downloads</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span>Contoso.<wbr>Utils</span></nav>"),
+            "{html}"
+        );
+        // The selection form's buttons act on what is ticked: no version.
+        assert!(
+            html.contains("value=\"disable\">Disable</button>"),
+            "{html}"
+        );
+    }
+
+    /// `D1-3`: what an action did, or that it changed nothing.
+    #[test]
+    fn an_action_notice_says_what_happened() {
+        let notice = |op, unchanged| {
+            ActionNotice {
+                op,
+                id: "A.<b>".into(),
+                version: "1.0.0".into(),
+                unchanged,
+            }
+            .render()
+        };
+        assert_eq!(
+            notice(VersionOp::Pin, false),
+            "<p class=\"notice\" role=\"status\">Pinned A.&lt;b&gt; 1.0.0: retention never \
+             deletes it.</p>"
+        );
+        assert!(notice(VersionOp::Approve, true)
+            .contains("A.&lt;b&gt; 1.0.0 was already approved; nothing changed."));
+        for op in [
+            "approve", "enable", "disable", "pin", "unpin", "relist", "delete",
+        ] {
+            assert_eq!(VersionOp::parse(op).map(VersionOp::as_str), Some(op));
+        }
+        assert_eq!(VersionOp::parse("promote"), None);
+    }
 
     #[test]
     fn the_dashboard_marks_pending_and_flagged_and_filters_by_them() {
@@ -1214,7 +1478,8 @@ mod tests {
                 "<nav class=\"sort\" aria-label=\"Filter\">Show <span class=\"seg\">\
                  <a href=\"/admin\" aria-current=\"true\">All (3)</a>\
                  <a href=\"/admin?filter=pending\">Pending (1)</a>\
-                 <a href=\"/admin?filter=flagged\">Flagged (1)</a></span></nav>"
+                 <a href=\"/admin?filter=flagged\">Flagged (1)</a>\
+                 <a href=\"/admin?filter=disabled\">Disabled (0)</a></span></nav>"
             ),
             "{html}"
         );
@@ -1556,6 +1821,8 @@ mod tests {
                     rules,
                     last: None,
                     running: false,
+                    next_run: None,
+                    now: jiff::Timestamp::now(),
                     preview: Some(&plan),
                     csrf_token: "tok",
                     notice,
@@ -1580,6 +1847,43 @@ mod tests {
             "{on}"
         );
         assert!(on.contains("<input type=\"hidden\" name=\"_csrf\" value=\"tok\">"));
+
+        // `P1-6`: when the scheduled sweep runs, not only how often, and a
+        // warning above the list when that is within the hour.
+        rules.interval_hours = 24;
+        let now = jiff::Timestamp::from_second(1_700_000_000).unwrap();
+        let soon = admin_retention_page(
+            &urls,
+            &RetentionView {
+                rules: &rules,
+                last: None,
+                running: false,
+                next_run: Some(now + jiff::SignedDuration::from_mins(14)),
+                now,
+                preview: Some(&plan),
+                csrf_token: "tok",
+                notice: RetentionNotice::None,
+            },
+        );
+        assert!(
+            soon.contains("<h2>Next cleanup: 2023-11-14 22:27 UTC (in 14 min)</h2>"),
+            "{soon}"
+        );
+        assert!(
+            soon.contains("Every 24 h; the next at 2023-11-14 22:27 UTC"),
+            "{soon}"
+        );
+        assert!(
+            soon.contains("deletes the versions listed below in 14 min"),
+            "{soon}"
+        );
+        rules.interval_hours = 0;
+        let by_hand = page(&rules, RetentionNotice::None);
+        assert!(
+            by_hand.contains("<h2>Next cleanup: only when started here</h2>"),
+            "{by_hand}"
+        );
+        assert!(!by_hand.contains("notice warn"), "{by_hand}");
 
         let changed = page(&rules, RetentionNotice::Changed);
         assert!(changed.contains("nothing was deleted"), "{changed}");

@@ -114,6 +114,41 @@ pub(super) struct DashboardParams {
     take: Option<String>,
     #[serde(default)]
     page: Option<String>,
+    /// `delete`, with `id` and `v`, after the last version of a package
+    /// was deleted (see [`action_report_url`]).
+    #[serde(default)]
+    done: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    v: Option<String>,
+}
+
+impl DashboardParams {
+    /// The notice for a package whose last version was just deleted. Shown
+    /// only while the feed indeed no longer holds that version, so a crafted
+    /// link cannot make the page claim a delete that did not happen; the id
+    /// and version are checked before they are echoed.
+    async fn deleted(&self, state: &AppState) -> Result<Option<ui::ActionNotice>> {
+        if self.done.as_deref() != Some(ui::VersionOp::Delete.as_str()) {
+            return Ok(None);
+        }
+        let (Some(id), Some(v)) = (self.id.as_deref(), self.v.as_deref()) else {
+            return Ok(None);
+        };
+        let Ok(v) = NuGetVersion::parse(v) else {
+            return Ok(None);
+        };
+        if check_id(id).is_err() || state.db.exists(state.feed(), id, &v).await? {
+            return Ok(None);
+        }
+        Ok(Some(ui::ActionNotice {
+            op: ui::VersionOp::Delete,
+            id: id.to_string(),
+            version: v.normalized(),
+            unchanged: false,
+        }))
+    }
 }
 
 pub(super) async fn admin_dashboard(
@@ -138,6 +173,7 @@ pub(super) async fn admin_dashboard(
         .db
         .admin_overview(state.feed(), filter, skip, take)
         .await?;
+    let notice = params.deleted(&state).await?;
     let urls = state.url_builder(&headers);
     Ok(Html(ui::admin_dashboard_page(
         &urls,
@@ -147,6 +183,7 @@ pub(super) async fn admin_dashboard(
             skip,
             take,
             default_take,
+            notice: notice.as_ref(),
         },
     )))
 }
@@ -167,6 +204,9 @@ pub(super) struct AdminPackageQuery {
     pending: Option<String>,
     #[serde(default)]
     present: Option<String>,
+    /// Set when the action changed nothing (see [`action_report_url`]).
+    #[serde(default)]
+    same: Option<String>,
 }
 
 impl AdminPackageQuery {
@@ -190,6 +230,38 @@ impl AdminPackageQuery {
             added: lenient(self.added.as_deref()).unwrap_or(0),
             pending: lenient(self.pending.as_deref()).unwrap_or(0),
             present: lenient(self.present.as_deref()).unwrap_or(0),
+        })
+    }
+
+    /// The notice after an action on one version, when the query names one
+    /// and the version is in the state the action leaves it in: a stale or
+    /// hand-made link shows nothing rather than a claim the table
+    /// contradicts.
+    fn action(
+        &self,
+        id: &str,
+        versions: &[crate::database::FeedVersion],
+    ) -> Option<ui::ActionNotice> {
+        let op = ui::VersionOp::parse(self.done.as_deref()?)?;
+        let version = NuGetVersion::parse(self.v.as_deref()?).ok()?.normalized();
+        let fv = versions
+            .iter()
+            .find(|fv| fv.package.normalized_version() == version);
+        let holds = match (op, fv) {
+            (ui::VersionOp::Delete, found) => found.is_none(),
+            (_, None) => false,
+            (ui::VersionOp::Approve, Some(fv)) => !fv.pending,
+            (ui::VersionOp::Enable, Some(fv)) => fv.package.enabled,
+            (ui::VersionOp::Disable, Some(fv)) => !fv.package.enabled,
+            (ui::VersionOp::Pin, Some(fv)) => fv.pinned,
+            (ui::VersionOp::Unpin, Some(fv)) => !fv.pinned,
+            (ui::VersionOp::Relist, Some(fv)) => fv.package.listed,
+        };
+        holds.then(|| ui::ActionNotice {
+            op,
+            id: id.to_string(),
+            version,
+            unchanged: self.same.is_some(),
         })
     }
 }
@@ -249,6 +321,7 @@ pub(super) async fn admin_package(
             promote_target: state.feed.promotes_to.as_deref(),
             in_target: &in_target,
             notice: q.notice(&state, &id).as_ref(),
+            action: q.action(display_id, &versions).as_ref(),
             transfer_targets: &targets,
             retention_plan: &plan,
             files_enabled: state.config.files.enabled,
@@ -767,10 +840,98 @@ async fn admin_set_enabled(
     check_id(id)?;
     require_admin_action(state, headers, body)?;
     let v = parse_version(version)?;
+    let before = membership(state, id, &v).await?;
     if !state.db.set_enabled(state.feed(), id, &v, enabled).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, id)).into_response())
+    let op = if enabled {
+        ui::VersionOp::Enable
+    } else {
+        ui::VersionOp::Disable
+    };
+    Ok(action_done(state, id, op, &v, before.enabled == enabled))
+}
+
+/// The version's membership in this feed, before an action changes it.
+async fn membership(state: &AppState, id: &str, v: &NuGetVersion) -> Result<Membership> {
+    state
+        .db
+        .get_membership(state.feed(), id, v)
+        .await?
+        .ok_or(Error::PackageNotFound)
+}
+
+/// Back to the package page after an action on one version, saying what it
+/// did — or, with `unchanged`, that the version already was that, which
+/// `yanuget admin` reports too rather than claiming a change.
+fn action_done(
+    state: &AppState,
+    id: &str,
+    op: ui::VersionOp,
+    v: &NuGetVersion,
+    unchanged: bool,
+) -> Response {
+    Redirect::to(&action_report_url(
+        &admin_package_url(&state.feed.prefix, id),
+        None,
+        op,
+        v,
+        unchanged,
+    ))
+    .into_response()
+}
+
+/// `page` with the query that names an action on one version: what the
+/// package page ([`AdminPackageQuery::action`]) and the dashboard
+/// ([`DashboardParams::deleted`]) read back. The dashboard needs the id as
+/// well; the package page has it in its path.
+fn action_report_url(
+    page: &str,
+    id: Option<&str>,
+    op: ui::VersionOp,
+    v: &NuGetVersion,
+    unchanged: bool,
+) -> String {
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+    const KEEP: &percent_encoding::AsciiSet =
+        &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
+    let mut url = format!(
+        "{page}?done={}&v={}",
+        op.as_str(),
+        utf8_percent_encode(&v.normalized(), KEEP)
+    );
+    if let Some(id) = id {
+        url.push_str("&id=");
+        url.push_str(&utf8_percent_encode(id, KEEP).to_string());
+    }
+    if unchanged {
+        url.push_str("&same=1");
+    }
+    url
+}
+
+pub(super) async fn admin_relist(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, version)): Path<(String, String)>,
+    body: String,
+) -> Result<Response> {
+    check_id(&id)?;
+    require_admin_action(&state, &headers, &body)?;
+    let v = parse_version(&version)?;
+    let before = membership(&state, &id, &v).await?;
+    // Set by hand, as the push key's relist does: a mirror then leaves the
+    // listing as it is rather than following its upstream.
+    if !state.db.set_listed(state.feed(), &id, &v, true).await? {
+        return Err(Error::PackageNotFound);
+    }
+    Ok(action_done(
+        &state,
+        &id,
+        ui::VersionOp::Relist,
+        &v,
+        before.listed,
+    ))
 }
 
 pub(super) async fn admin_approve(
@@ -786,10 +947,17 @@ pub(super) async fn admin_approve(
     // a push replacing the build.
     let _guard = crate::locks::lock_version(&id, &v.normalized()).await;
     check_shown_builds(&state, &body, &id, std::slice::from_ref(&v)).await?;
+    let before = membership(&state, &id, &v).await?;
     if !state.db.approve_membership(state.feed(), &id, &v).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, &id)).into_response())
+    Ok(action_done(
+        &state,
+        &id,
+        ui::VersionOp::Approve,
+        &v,
+        !before.pending,
+    ))
 }
 
 /// Refuse to approve a version whose build is not the one the page showed.
@@ -913,12 +1081,19 @@ pub(super) async fn admin_delete(
     }
     // Back to the package page if other versions remain, else the dashboard.
     let remaining = state.db.find_all_versions(state.feed(), &id).await?;
-    let target = if remaining.is_empty() {
-        format!("{}/admin", state.feed.prefix)
+    let (page, named) = if remaining.is_empty() {
+        (format!("{}/admin", state.feed.prefix), Some(id.as_str()))
     } else {
-        admin_package_url(&state.feed.prefix, &id)
+        (admin_package_url(&state.feed.prefix, &id), None)
     };
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&action_report_url(
+        &page,
+        named,
+        ui::VersionOp::Delete,
+        &v,
+        false,
+    ))
+    .into_response())
 }
 
 pub(super) async fn admin_pin(
@@ -950,10 +1125,16 @@ async fn admin_set_pinned(
     check_id(id)?;
     require_admin_action(state, headers, body)?;
     let v = parse_version(version)?;
+    let before = membership(state, id, &v).await?;
     if !state.db.set_pinned(state.feed(), id, &v, pinned).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, id)).into_response())
+    let op = if pinned {
+        ui::VersionOp::Pin
+    } else {
+        ui::VersionOp::Unpin
+    };
+    Ok(action_done(state, id, op, &v, before.pinned == pinned))
 }
 
 /// What the retention page reports after a cleanup it was asked for: numbers
@@ -1012,6 +1193,8 @@ pub(super) async fn admin_retention(
             rules,
             last: state.feed.cleanup.last(),
             running: state.feed.cleanup.is_running(),
+            next_run: state.feed.cleanup.next(),
+            now: jiff::Timestamp::now(),
             preview: preview.as_ref(),
             csrf_token: &state.feed.admin.csrf_token().unwrap_or_default(),
             notice,
