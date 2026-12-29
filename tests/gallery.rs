@@ -994,7 +994,17 @@ async fn embedded_docs_site_is_served() {
         .unwrap_or("")
         .to_string();
     assert!(content_type.starts_with("text/html"), "got {content_type}");
-    assert!(!resp.text().await.unwrap().is_empty());
+    let body = resp.text().await.unwrap();
+    assert!(!body.is_empty());
+    // Without the rendered site, the placeholder links to the Markdown sources
+    // of this very version, not to the repository's front page.
+    if body.contains("Documentation not bundled") {
+        let link = format!(
+            "https://github.com/thoscut/yanuget/tree/v{}/docs",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(body.contains(&link), "placeholder lacks {link}: {body}");
+    }
 
     // /docs (no trailing slash) redirects to /docs/ (reqwest follows it to 200).
     let red = server.client.get(server.url("/docs")).send().await.unwrap();

@@ -197,14 +197,29 @@ jobs:
   # the Linux jobs never compile. A check here finds a break in them on the
   # pull request instead of at tag time. `check` rather than `test`: it covers
   # every target, tests included, at a fraction of the runner minutes.
+  #
+  # Only Windows is required. Hosted macOS runners are short of capacity: from
+  # 2026-11-20 to 2026-12-28 the macOS job was never picked up in 8 of 22 runs
+  # ("The job was not acquired by Runner of type hosted even after multiple
+  # attempts"), which turned `main` red with no code at fault and blocked the
+  # "CI is green" step of RELEASING.md. macOS still runs and its result is
+  # shown, but `continue-on-error` keeps it from failing the run. It adds
+  # little coverage: the `cfg(not(unix))` branches are Windows', macOS takes
+  # the same `unix` paths as Linux, and the release workflow builds both macOS
+  # binaries itself, so a macOS-only break still stops a release there.
   portability:
     name: Check on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    continue-on-error: ${{ matrix.optional }}
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            optional: false
+          - os: macos-latest
+            optional: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

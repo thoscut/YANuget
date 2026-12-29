@@ -26,6 +26,14 @@ the feed's `mirror.ca_cert_path` (`--source-ca-cert` for `migrate`).
 
 ## Minimum viable production setup
 
+Which certificate the server needs depends on who its clients are. Every
+client must trust it, and the self-signed one is trusted by no machine until
+someone imports it there, on every new build agent and every new laptop.
+
+**Internal, and you control every client** (domain-joined machines that get the
+certificate by group policy or MDM, a fixed set of build agents): the
+generated self-signed certificate is acceptable.
+
 ```bash
 YANUGET_API_KEY=<a long random string> \
 YANUGET_DATA_DIR=/var/lib/yanuget \
@@ -33,8 +41,28 @@ YANUGET_BASE_URL=https://nuget.example.com:5000 \
 yanuget
 ```
 
-This serves clients directly on the default port 5000, with the self-signed
-certificate (see [TLS](configuration.md#tls)). On port 443 itself (see
+This serves clients directly on the default port 5000. Distribute
+`/var/lib/yanuget/tls/cert.pem` to the clients as
+[Trusting the default certificate](clients.md#trusting-the-default-certificate)
+shows, and set `base_url` before the first start: the certificate is generated
+for the host name in it.
+
+**Everyone else**: give the server a certificate the clients already trust,
+from your internal CA or a public one:
+
+```bash
+YANUGET_API_KEY=<a long random string> \
+YANUGET_DATA_DIR=/var/lib/yanuget \
+YANUGET_BASE_URL=https://nuget.example.com:5000 \
+YANUGET_TLS_CERT_PATH=/etc/yanuget/tls/fullchain.pem \
+YANUGET_TLS_KEY_PATH=/etc/yanuget/tls/key.pem \
+yanuget
+```
+
+or terminate TLS at a reverse proxy that has one, with `tls_enabled = false`
+and the proxy in `trusted_proxies`
+([Reverse proxy](configuration.md#reverse-proxy)). See [TLS](configuration.md#tls)
+for both. On port 443 itself (see
 [Port 443 as a non-root user](#port-443-as-a-non-root-user)) or behind a
 reverse proxy, the port goes out of `base_url` again.
 

@@ -17,7 +17,7 @@ on an air-gapped network.
 - **[Feeds and release rings](feeds.md)**: several feeds on one server,
   promotion and approval, mirroring nuget.org, license policies.
 - **[Gallery and admin area](administration.md)**: browsing packages, version
-  states, moderation, pinning and retention.
+  states, moderation, pinning, retention and testing a backup.
 - **[Troubleshooting](troubleshooting.md)**: what each status code means and
   how to fix the common problems.
 
@@ -54,30 +54,57 @@ docker run -d --name yanuget -p 5000:5000 \
 # or, unpacked from a release: YANUGET_API_KEY=change-me ./yanuget
 ```
 
+On Windows, in PowerShell: `$env:YANUGET_API_KEY = "change-me"; .\yanuget.exe`.
+
 Before the first client command: the server speaks HTTPS with a self-signed
 certificate (`/data/tls/cert.pem` in the container, `./data/tls/cert.pem`
 next to the binary), and NuGet clients refuse it until it is trusted. How, per
 system: [Trusting the default certificate](clients.md#trusting-the-default-certificate).
+On a machine of your own you can skip that with
+[plain HTTP](clients.md#plain-http-for-a-local-try-out).
 For production, use a real certificate or a reverse proxy
 ([Configuration → TLS](configuration.md#tls)).
 
 ```bash
+# A scratch directory whose own nuget.config gets the feed, not your user-wide one
+mkdir yanuget-try && cd yanuget-try
+dotnet new nugetconfig
+
 # No package yet? Make one.
-dotnet new classlib -n MyPackage
-dotnet pack MyPackage -o . -p:Version=1.0.0
+dotnet new classlib -n Contoso.Hello
+dotnet pack Contoso.Hello -o . -p:Version=1.0.0
 
 # Add the feed and push it
-dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget
-dotnet nuget push MyPackage.1.0.0.nupkg --source yanuget --api-key change-me
+dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget --configfile nuget.config
+dotnet nuget push Contoso.Hello.1.0.0.nupkg --source yanuget --api-key change-me
 
 # Use it from another project
 dotnet new console -n UseIt && cd UseIt
-dotnet add package MyPackage --version 1.0.0 --source yanuget
+dotnet add package Contoso.Hello --version 1.0.0 --source yanuget
 ```
 
+`Contoso.Hello` is not on nuget.org, so a restore that finds it found it on
+your feed; its page, `https://localhost:5000/packages/contoso.hello`, now
+counts one download.
+
 Chocolatey works the same way with `choco push` and `choco install`; see
-[Clients](clients.md). `change-me` is a placeholder: any feed others can reach
-needs a long random key.
+[Chocolatey](clients.md#chocolatey), which also shows how to make a first
+package with `choco new`. `change-me` is a placeholder: any feed others can
+reach needs a long random key.
+
+!!! note "Clean up"
+    Nothing of the try-out needs to stay behind:
+
+    ```bash
+    docker rm -f yanuget && docker volume rm yanuget-data   # or stop the binary, delete its data/
+    cd ../.. && rm -rf yanuget-try                          # the projects and their nuget.config
+    rm -rf ~/.nuget/packages/contoso.hello                  # the restored copy in NuGet's cache
+    ```
+
+    A source added without `--configfile` goes with
+    `dotnet nuget remove source yanuget`. A trusted certificate stays trusted
+    after the server is gone: take it out as
+    [Removing the certificate](clients.md#removing-the-certificate) shows.
 
 ## Highlights
 

@@ -161,3 +161,61 @@ deleted and the page shows the new plan. All keys are in
   refused, so a hostile page cannot drive a signed-in browser.
 * If the admin area should not be reachable from everywhere, restrict
   `/admin` and `/{feed}/admin` at the reverse proxy.
+
+## Testing a backup
+
+A backup that has never been restored is a hope, not a backup. Rehearse the
+restore before you need it, after each upgrade and every few months: into a
+throwaway directory on the same host, with the live server left running. How
+long it takes is roughly how long a real restore will take.
+
+As root, with the paths of your installation
+([Taking a backup](backup.md#taking-a-backup) shows them):
+
+```bash
+T=/var/tmp/yanuget-restore-test          # must not exist yet
+install -d -o yanuget -g yanuget "$T"
+
+# The live configuration, but every place it writes moved into $T and the
+# server on another port, reachable from this host only. Leave out
+# YANUGET_FILES_INBOX_DIR when the configuration has no files.inbox_dir.
+try() {
+  sudo -u yanuget env \
+    YANUGET_HOST=127.0.0.1 YANUGET_PORT=5099 \
+    YANUGET_DATA_DIR="$T/data" \
+    YANUGET_STORAGE_PATH="$T/data/packages" \
+    YANUGET_DATABASE_PATH="$T/data/yanuget.db" \
+    YANUGET_FILES_INBOX_DIR="$T/inbox" \
+    yanuget --config /etc/yanuget/yanuget.toml "$@"
+}
+sudo -u yanuget mkdir "$T/inbox"
+
+time try restore /srv/backup/yanuget     # no --force: the target is empty
+try &                                     # the restored copy, on port 5099
+```
+
+`restore` prints the locations it wrote to: all of them must be under `$T`. If
+one is not, stop and check the configuration for another path setting.
+
+Then check that the copy serves what the live server does. Fetch the service
+index, and one package from both servers and compare them (with several feeds,
+the URLs start with `/{feed}`):
+
+```bash
+curl -fsk https://127.0.0.1:5099/v3/index.json > /dev/null && echo "index ok"
+p=v3/package/contoso.hello/1.0.0/contoso.hello.1.0.0.nupkg   # one of yours, lower case
+curl -fsk "https://127.0.0.1:5099/$p" | sha256sum
+curl -fsk "https://127.0.0.1:5000/$p" | sha256sum   # the live server: must match
+```
+
+Pick a version pushed shortly before the backup: it shows that the backup is
+recent, not only that it opens. Finally, stop the copy and remove it:
+
+```bash
+kill %1 && wait
+rm -rf "$T"
+```
+
+In a container, do the same with a second container on a new, empty volume and
+another published port, as [In a container](backup.md#in-a-container) shows for
+the real restore, but without `--force`.
