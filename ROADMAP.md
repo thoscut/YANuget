@@ -24,17 +24,23 @@ SECURITY.md supports 0.11.x. Left for the owner, in this order:
 - [ ] Decide `SEC-58` (a feed without a push key), or set it to *later*
   explicitly; after the tag the same change costs another minor release.
   An open decision does not block the release (`K2-11`).
-- [ ] Add the tag ruleset for `v*` (none exists, checked 2026-12-29), see
-  [For the repository owner](#for-the-repository-owner) (`K2-10`).
-- [ ] Merge #119, check the first CI run on `main` (re-run the macOS job if
-  its runner was not acquired), set the date, tag `v0.11.0` (RELEASING.md).
-- [ ] Publish the security advisories for `T-1`/`T-4`, `SEC-54`/`DEP-17` and
-  `SEC-51`; drafts are in the project's shared files
-  (`review-2026-12-29/advisories/`) (`K2-8`).
+- [ ] Add the tag ruleset for `v*` (none exists, checked 2026-12-29) and
+  look at the `release` environment and the protection of `main`, see
+  [For the repository owner](#for-the-repository-owner) (`K2-10`, `K3-7`).
+- [ ] Create the security advisories for `T-1`/`T-4`, `SEC-54`/`DEP-17` and
+  `SEC-51` as private drafts and cite their ids in the changelog; drafts of
+  the texts are in the project's shared files
+  (`review-2026-12-29/advisories/`) (`K2-8`, `K3-3`, `K3-8`).
+- [ ] Set the date in the changelog as the last commit of #119 (`K3-6`),
+  merge it, wait for green CI on `main` (re-run the macOS job if its runner
+  was not acquired), tag `v0.11.0` on that commit (RELEASING.md).
+- [ ] After the release: publish the advisories, then merge Dependabot's #118
+  and re-run its failed run of 2026-12-23 (`K3-10`).
 
 ## Open items
 
-As of 2026-12-29 (0.10.0 is the latest release). Detail: the linked review.
+As of 2026-12-29 (0.10.0 is the latest release; 0.11.0 is prepared). Detail:
+the linked review.
 
 **Owner decisions**
 
@@ -46,7 +52,7 @@ As of 2026-12-29 (0.10.0 is the latest release). Detail: the linked review.
   settings only on an operator's request, `PROC-5` three ways to attach a
   file. ([2026-12-04](reviews/2026-12-04.md))
 - `L1-8` Windows as a server platform: a *Windows service* section in
-  `docs/deployment.md`, or a stated limit. ([below](#review-of-2026-12-29))
+  `docs/deployment.md`, or a stated limit. ([2026-12-29](reviews/2026-12-29.md))
 - The settings under [For the repository owner](#for-the-repository-owner),
   and the internalizer's [open questions](crates/yanuget-internalize/PLAN.md#open-questions),
   above all the Windows licence for the golden images.
@@ -69,6 +75,21 @@ As of 2026-12-29 (0.10.0 is the latest release). Detail: the linked review.
   example, `DOC-41` the example config offline; `CI-25` `choco` in CI,
   `CI-26` the plain-HTTP route with `dotnet` (it would settle whether
   `--allow-insecure-connections` exists, `L2-3`). `DOC-42` is done (`K1-3`).
+
+**Server, later** ([2026-12-29](reviews/2026-12-29.md))
+
+- Messages: `P1-1` (rest) count what the next cleanup deletes at startup,
+  `P1-12` approving can make older versions retention candidates, `P3-11`
+  name the versions `prune_on_push` removed, `P3-13` a `404` from `approve`
+  names the feed where the version waits, `P3-14` the `403` of a blocking
+  license policy, `P3-15` `config check --strict`, `K3-4` (rest) collect
+  every configuration error.
+- Pages and CLI: `D1-5`/`D3-11` an *Unlisted* filter and an id search in the
+  admin area, `D1-12` `yanuget admin show`, `L3-8` (rest) the real
+  certificate path on the first-run page.
+- Build and tests: `K1-10` (rest) the commit in container builds of `main`,
+  `T3-9` `PackageDatabase::close()` for the tests, `L3-11` CI runs the
+  quick-start blocks and parses them with PowerShell 5.1.
 
 **Server, later** ([2026-11-16](reviews/2026-11-16.md))
 
@@ -107,83 +128,13 @@ As of 2026-12-29 (0.10.0 is the latest release). Detail: the linked review.
 
 ## Review of 2026-12-29
 
-A review in three rounds by five reviewers, each round followed by its fixes:
-a technical expert, a designer, a psychologist, a pedagogue and a critic. The
-reports are in German, in the project's shared files
-(`review-2026-12-29/runde-N/`); every id has an English line in
-[reviews/2026-12-29.md](reviews/2026-12-29.md). Ids are `T`, `D`, `P`, `L`
-and `K` with the round number (`T1-3`: technical, round 1, finding 3).
-
-### Round 1
-
-Fixed (see the changelog's *0.11.0*):
-
-- [x] `T1-1`, `P1-2`, `P1-3`, `T1-8` the lockout log line, its `429` reason
-  phrase, the browser page, `Retry-After`, and tests that would have caught it.
-- [x] `T1-2`, `P1-4` the banner's service index per feed; the root `404` names
-  the feeds.
-- [x] `T1-3`, `T1-4`, `T1-5`, `T1-9`, `P1-1`, `P1-9` configuration checks:
-  keys in two roles, URLs, "configuration error", `prune_on_push` while
-  previewing, `max_age_days = 0`, short global keys once.
-- [x] `T1-6`, `T1-7`, `D1-7`, `D1-8`, `L1-6` logging: forwarded headers,
-  refused connections, the bind error, colours.
-- [x] `P1-5`, `P1-10`, `P1-11`, `D1-12` (part) messages that say what can be
-  done.
-- [x] `P1-7` (part of `COR-55`) `restore --force` lists and asks.
-- [x] `P1-6`, `D1-1` to `D1-6`, `D1-9` to `D1-11` the retention page, narrow
-  screens, admin feedback, relist, the disabled filter, push key wording.
-- [x] `L1-1` to `L1-5`, `L1-7`, `L1-9` to `L1-12`, `P1-8`, `K1-9` quick starts,
-  certificates, Windows, production variants, testing a backup, the status
-  line.
-- [x] `K1-2` macOS CI advisory, `K1-3` the changelog cut, `K1-4` (`PROC-2`)
-  this file cut, `K1-7` targets for every item, `K1-10` the commit in the
-  version, `K1-11` `MNT-32` not planned.
-
-Left open:
-
-- [x] `K1-1` release 0.11.0: prepared in round 2 (`K2-1`); the owner's steps
-  are under [Next release](#next-release-0110).
-- [ ] `K1-5` (`INT-37`), `K1-6` (`SEC-58`), `K1-8` (`PROC-1`), `L1-8`: owner
-  decisions, above.
-- [ ] `P1-1` (rest) the retention startup line could count what the next
-  cleanup deletes. Later.
-- [ ] `P1-12` approving a version can make older ones retention candidates;
-  say so after the approval. Later.
-- [ ] `D1-5` (rest) an id search in the admin area; `D1-12` (rest)
-  `yanuget admin show`. Later.
-- [ ] `K1-10` (rest) container builds of `main` show the plain version, since
-  `.git` is not in the build context. Later.
-
-### Round 2
-
-Round 2 checked round 1's changes first and what still blocked 0.11.0. It
-found one regression (`T2-1`: `restore --force` stopped at a damaged live
-database, the case a restore is for) and three messages that said something
-untrue (`P2-1`, `P2-3`, `P2-4`). Fixed:
-
-- [x] `T2-1`, `P2-3`, `P2-4`, `P2-12` `restore --force`: replaces a database
-  it cannot read, names the backup's age and what is undone, counts like
-  `backup`, and a "no" is no error.
-- [x] `P2-1`, `P2-2`, `P2-11`, `T2-2`, `T2-6` configuration warnings that are
-  true, given once, in the same words at startup and in `config check`.
-- [x] `P2-5` to `P2-10`, `D2-9`, `D2-12`, `T2-7`, `T2-11` messages: identical
-  re-push, version advice, approval in the wrong feed, the admin key's
-  source, license flag, lockout.
-- [x] `D2-1` to `D2-8`, `D2-10`, `L2-2` pages: narrow screens, notices read
-  out and after every admin action, *List again* for a selection, the
-  first-run page over HTTP, the multi-feed root, one wording for retention.
-- [x] `T2-3`, `T2-4`, `T2-5`, `T2-8`, `T2-9`, `D2-14` version with commit in
-  monitoring, one admin route list, test and packaging fixes, the banner's
-  admin line.
-- [x] `L2-1`, `L2-3` to `L2-11`, `D2-13` quick starts for PowerShell 5.1 and
-  this machine only, plain HTTP, testing a backup in `backup.md`,
-  CONTRIBUTING, "push key" in the docs, the id list in `reviews/`.
-- [x] `K2-1` to `K2-6`, `K2-9` 0.11.0 prepared, changelog merged and cut,
-  RELEASING.md for the new structure, this file's targets.
-
-Left open: `K2-7` (merge, then a feature freeze for 0.11.0), `K2-8`,
-`K2-10`, `K2-11` (the owner's steps above); `T2-10` with `SEC-53`;
-`D2-11` not planned.
+Three rounds by five reviewers (technical, design, psychology, pedagogy,
+critic), each followed by its fixes, ended on 2026-12-29: about 170 findings,
+their fixes in pull request #119 and in 0.11.0. Round 1 fixed what the
+reviewers found; round 2 checked round 1 and prepared the release; round 3
+was a release check under a feature freeze. Every id has a line in
+[reviews/2026-12-29.md](reviews/2026-12-29.md); what stays open is indexed
+above.
 
 ## Target releases
 

@@ -59,8 +59,9 @@ database stays as it is, so 0.10.0 runs on it again if you go back.
    not know `--yes` for `restore`: a runbook that may run either needs both.
 9. **Smaller changes:** a `429` names its cause, `Retry-After` is the time
    left; admin actions redirect to `…?done={action}&v={version}#done` (compare
-   the path only); `409`
-   messages lose their `conflict: `; the startup line for a feed without a push
+   the path only; after a selection, `same=` lists the versions that already
+   were in that state); `409` messages lose their `conflict: ` and may be up
+   to 640 characters; the startup line for a feed without a push
    key reads as in `config check`; the first retention sweep runs 15 minutes
    after startup; HTTP/2 allows 32 requests per connection at once (was 200).
 
@@ -87,15 +88,17 @@ database stays as it is, so 0.10.0 runs on it again if you go back.
 ### Fixed
 
 - The first-run page follows the quick start (a test keeps them equal),
-  explains `NU1302` over plain HTTP, and says when anyone can push. (`L1-1`,
-  `D2-6`, `L2-2`)
+  adds `--allow-insecure-connections` over plain HTTP, and says when anyone
+  can push. (`L1-1`, `D2-6`, `L2-2`, `D3-1`, `L3-8`, `D3-10`)
 - A port in use says which address and setting; no colour codes in the log
   outside a terminal or with `NO_COLOR`; no overflow on screens of 320 px.
-  (`D1-7`, `L1-6`, `D1-8`, `D1-1`, `D1-10`, `D1-11`, `D2-1`, `D2-2`)
+  (`D1-7`, `L1-6`, `D1-8`, `D1-1`, `D1-10`, `D1-11`, `D2-1`, `D2-2`, `D3-2`)
 - With `[[feeds]]`, the banner lists each feed's service index (it printed a
   root `/v3/index.json` that was a `404`), the root is a page listing the
-  feeds (JSON for scripts), `/{feed}/` redirects to `/{feed}`, and `/docs/`
-  leads to the first public feed's docs. (`T1-2`, `P1-4`, `D2-8`)
+  feeds (JSON for scripts), an unknown address inside a feed gets that feed's
+  "Not found" page, `/{feed}/` redirects to `/{feed}`, and `/docs/` leads to
+  the first public feed's docs, which the banner names. (`T1-2`, `P1-4`,
+  `D2-8`, `D3-4`, `T3-3`, `T3-6`)
 - `enable_web_ui = false` removed `/admin` (`T-2`); a selection naming one
   version twice failed (`T-6`); `yanuget admin` took any redirect for success
   (`T-7`); global options failed after the sub-command (`T-8`, `D-5`); the
@@ -114,16 +117,18 @@ database stays as it is, so 0.10.0 runs on it again if you go back.
 - *List again* for unlisted versions (admin area, selection form,
   `yanuget admin relist`); a *Disabled* filter and *disabled*, *pinned* and
   *unlisted* badges; a status notice after each admin action, read out by
-  screen readers. (`D1-3` to `D1-5`, `D2-3` to `D2-5`, `D2-7`)
+  screen readers, that counts only what changed. (`D1-3` to `D1-5`, `D2-3`
+  to `D2-5`, `D2-7`, `D3-3`, `D3-5` to `D3-8`, `T3-2`, `T3-7`)
 - `restore --force` says how old the backup is, lists the versions it takes
   away and asks (`--yes` to skip); a live database it cannot read no longer
-  stops it. (`P1-7`, `P2-3`, `P2-4`, `T2-1`)
+  stops it. (`P1-7`, `P2-3`, `P2-4`, `T2-1`, `T3-5`, `P3-7`, `P3-8`)
 - `config check` and startup warn in the same words, once for what several
   feeds share: one key in two roles, `keep_latest_* = 0`, retention without a
   limit, a short global key; the check ends `configuration ok, with N
-  warnings`. The startup notes say that `prune_on_push` deletes on each push
-  while the rules are previewed. (`T1-3`, `P1-1`, `T1-9`, `P1-9`, `P2-1`,
-  `P2-2`, `P2-11`, `T2-6`)
+  warnings`, or says that it stops at the first error. Both note that
+  `prune_on_push` deletes on each push while the rules are previewed. (`T1-3`,
+  `P1-1`, `T1-9`, `P1-9`, `P2-1`, `P2-2`, `P2-11`, `T2-6`, `P3-1`, `P3-2`,
+  `P3-12`, `K3-4`)
 - The banner has an `Admin` line per feed with an admin key; builds not from
   a tag show their commit (`0.11.0+48e5910`) in `--version`, the banner,
   `/health/status`, the metrics and `backup.json`. (`D2-14`, `K1-10`, `T2-3`)
@@ -135,8 +140,10 @@ database stays as it is, so 0.10.0 runs on it again if you go back.
 - A push that waits for approval, was flagged by the license policy or
   pruned older versions answers with an `X-NuGet-Warning` the clients print;
   `409` and CLI messages say what can be done (`--skip-duplicate`, `1.0.1`,
-  which feed, where a refused admin key came from). (`P-2`, `P1-5`, `P1-10`,
-  `P1-11`, `D1-12`, `P2-5` to `P2-10`, `D2-9`)
+  which feed and the whole delete command, which license setting to change,
+  where a refused admin key came from). (`P-2`, `P1-5`, `P1-10`, `P1-11`,
+  `D1-12`, `P2-5` to `P2-10`, `D2-9`, `P3-3`, `P3-9`, `P3-10`, `D3-9`,
+  `T3-4`)
 - A lockout gets its own `429` message, a page for browsers and one log line
   with the address; ignored `X-Forwarded-*` headers are warned about per
   address. (`P-4`, `T1-1`, `P1-2`, `P1-3`, `T1-6`, `T1-8`, `T2-7`, `D2-12`)
