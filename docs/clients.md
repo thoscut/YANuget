@@ -166,12 +166,20 @@ Follow the [quick start](index.md#quick-start) with two changes:
    still runs, remove it first (`docker rm -f yanuget`), or the name is taken:
 
     ```bash
-    docker run -d --name yanuget -p 127.0.0.1:5000:5000 \
-      -e YANUGET_API_KEY=change-me -e YANUGET_TLS_ENABLED=false \
-      -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
+    docker run -d --name yanuget -p 127.0.0.1:5000:5000 -e YANUGET_API_KEY=change-me -e YANUGET_TLS_ENABLED=false -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
     # or, from a release archive:
     # YANUGET_HOST=127.0.0.1 YANUGET_TLS_ENABLED=false YANUGET_API_KEY=change-me ./yanuget
     ```
+
+    From a release archive in PowerShell:
+
+    ```powershell
+    $env:YANUGET_HOST = "127.0.0.1"; $env:YANUGET_TLS_ENABLED = "false"; $env:YANUGET_API_KEY = "change-me"; .\yanuget.exe
+    ```
+
+    These variables stay set for the whole PowerShell window: run
+    `Remove-Item Env:YANUGET_TLS_ENABLED` before you start the server with TLS
+    again in the same window.
 
 2. **Add the source with `http://`, marked as allowed.** NuGet warns about an
    `http://` source (`NU1803`), and recent .NET SDKs refuse it with `NU1302`

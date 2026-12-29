@@ -227,11 +227,11 @@ the same one.
 
 The rendered documentation site is generated, so it is neither in the repository
 nor part of a crates.io package. A binary from `cargo install` therefore serves a
-placeholder at `/docs` that links to the online documentation; everything else is
-identical. The release binaries and the container image both ship the full
+placeholder at `/docs` that links to that version's Markdown sources on GitHub;
+everything else is identical. The release binaries and the container image both ship the full
 offline site.
 
-Until the first crates.io publish (see step 4 above), `cargo install yanuget`
+Until the first crates.io publish (step 4 of [One-time repository setup](#one-time-repository-setup)), `cargo install yanuget`
 finds nothing; the README and the deployment guide document installing from a
 tag instead:
 `cargo install --git https://github.com/thoscut/yanuget --tag vX.Y.Z --locked yanuget`.

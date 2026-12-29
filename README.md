@@ -80,15 +80,18 @@ code renders, not a mock-up that drifted.
 ### Container
 
 ```bash
-docker run -d --name yanuget -p 127.0.0.1:5000:5000 \
-  -e YANUGET_API_KEY=change-me \
-  -v yanuget-data:/data \
-  ghcr.io/thoscut/yanuget:latest
+docker run -d --name yanuget -p 127.0.0.1:5000:5000 -e YANUGET_API_KEY=change-me -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
 ```
 
 `127.0.0.1:` keeps the try-out reachable from this machine only; drop it when
-others should connect, and give the server a long random push key then
-(`openssl rand -hex 24`): `change-me` is a placeholder anyone can read here.
+others should connect, and give the server a long random push key then:
+`change-me` is a placeholder anyone can read here. `openssl rand -hex 24` makes
+one; Windows PowerShell has no `openssl`, but this does the same:
+
+```powershell
+$b = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })
+```
+
 The server speaks HTTPS with a self-signed certificate from the first start
 (see [below](#from-source)); copy it out of the container to trust it:
 
@@ -226,7 +229,15 @@ pending, and it appears only once an admin approves it.
 
 ### Clean up
 
-When you are done trying, nothing of the try-out needs to stay behind:
+When you are done trying, nothing of the try-out needs to stay behind.
+
+First, if you trusted the certificate, take it out again as
+[Removing the certificate](docs/clients.md#removing-the-certificate) shows,
+while `cert.pem` still exists: the copy from the container, or
+`data/tls/cert.pem` next to the binary. Trust that stays behind outlives the
+server.
+
+Then remove the server, its data and the try-out:
 
 ```bash
 docker rm -f yanuget            # the server (a binary: stop it, delete its data/)
@@ -241,10 +252,11 @@ In PowerShell, the last line is:
 Remove-Item -Recurse -Force yanuget-try, "$env:USERPROFILE\.nuget\packages\contoso.hello"
 ```
 
+and a binary's data, in the directory you started it from, goes with
+`Remove-Item -Recurse -Force data`.
+
 If you added the source without `--configfile`, remove it with
-`dotnet nuget remove source yanuget`. If you trusted the certificate, take it
-out again as [Removing the certificate](docs/clients.md#removing-the-certificate)
-shows; trust that stays behind outlives the server.
+`dotnet nuget remove source yanuget`.
 
 ---
 

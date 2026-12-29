@@ -39,9 +39,12 @@ and use `http://` while testing.
 
 [ROADMAP.md](ROADMAP.md#open-items) lists what is open, each item with an id
 and a link to the review that explains it. Small ones that touch a single
-page are a good first change: `UX-6` (say what *unlisted* means where it is
-shown), `UX-8` (a way back from `/docs` to the gallery) or `UX-9` (next steps
-when a search finds nothing). Say in the issue or pull request which id you
+page are a good first change: `UX-9` (next steps when a search finds nothing
+or a package does not exist), `UX-6` (say what *unlisted* means on the
+gallery's package page) or `UX-8` (a way back from `/docs` to the gallery,
+which needs the docs toolchain from [Getting set up](#getting-set-up)).
+[The review of 2026-12-04](reviews/2026-12-04.md#pages) says for each where
+the change goes and how. Say in the issue or pull request which id you
 picked, so nobody else does it at the same time.
 
 The suite is large; while you work, run only the tests near your change.
