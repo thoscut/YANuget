@@ -60,6 +60,23 @@ pub struct IndexOptions {
     /// upstream has unlisted. Not set by hand, so the mirror keeps following
     /// the upstream's listing for it. An overwrite keeps the listing it had.
     pub unlisted: bool,
+    /// How the pusher could delete a version of this feed for good, for the
+    /// advice of a refused re-push. Only a push sets it.
+    pub delete_for_good: DeleteForGood,
+}
+
+/// Who can delete a version of a feed for good, so that the same version can
+/// be pushed again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeleteForGood {
+    /// Nobody; or this is not a push, and a pusher's advice does not apply.
+    #[default]
+    No,
+    /// Anyone with the push key: `hard_delete_enabled` makes `nuget delete`
+    /// remove it.
+    PushKey,
+    /// Only an admin: the admin area, or `yanuget admin delete`.
+    Admin,
 }
 
 /// The id/version a caller requires the indexed manifest to declare.
@@ -284,11 +301,25 @@ async fn index_inner(
             )));
         }
     } else if !options.overwrite.allows(version.is_prerelease()) {
+        // Deleting and pushing again is only a way out for a version that no
+        // other feed holds (it would keep the old bytes, and refuse the new
+        // ones), and not for one an admin of this feed approved: approving
+        // vouched for those bytes.
+        let approved = options.pending && !previous.pending;
+        let delete = if options.delete_for_good != DeleteForGood::No
+            && !approved
+            && db.feed_count(&id, &version).await? == 1
+        {
+            options.delete_for_good
+        } else {
+            DeleteForGood::No
+        };
         return Err(Error::VersionExists(already_here(
             &id,
             &version,
             Some(&previous),
             options.overwrite,
+            delete,
         )));
     }
     // Another feed holding this version pins its payload: the stored bytes
@@ -609,6 +640,7 @@ fn already_here(
     version: &NuGetVersion,
     state: Option<&Membership>,
     overwrite: OverwriteMode,
+    delete: DeleteForGood,
 ) -> String {
     let normalized = version.normalized();
     let condition = match state {
@@ -626,9 +658,21 @@ fn already_here(
         }
         _ => "overwriting is off (allow_overwrite = false)",
     };
+    // Second, and only where it works: a delete for good breaks every client
+    // that already has the old build cached under the same version.
+    let delete = match delete {
+        DeleteForGood::No => "",
+        DeleteForGood::PushKey => {
+            " If no client has it yet, delete it for good (nuget delete) and push again; \
+             a client that has it keeps the old build."
+        }
+        DeleteForGood::Admin => {
+            " If no client has it yet, an admin can delete it for good (yanuget admin \
+             delete --yes) and you push again; a client that has it keeps the old build."
+        }
+    };
     format!(
-        "{id} {normalized} already exists in this feed{condition}, and {rule}. {} Or \
-         delete it for good first.",
+        "{id} {normalized} already exists in this feed{condition}, and {rule}. {}{delete}",
         new_version_advice(version)
     )
 }
@@ -832,6 +876,43 @@ mod tests {
         assert!(!temp2.exists());
     }
 
+    /// `P1-5`: deleting for good and pushing again is offered only where it
+    /// is possible, and not once another feed holds the version.
+    #[tokio::test]
+    async fn a_refused_push_offers_a_delete_only_where_it_works() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let storage = FilesystemStorage::new(store_dir.path()).await.unwrap();
+        let db = SqliteDatabase::in_memory().await.unwrap();
+        let admin = IndexOptions {
+            delete_for_good: DeleteForGood::Admin,
+            ..Default::default()
+        };
+        let push = |feed: &'static str| {
+            let (storage, db, admin) = (&storage, &db, &admin);
+            async move {
+                let (dir, temp) = make_package(NUSPEC, false).await;
+                let s = summary_for(&temp).await;
+                let result = index_package(storage, db, feed, temp, s, admin).await;
+                drop(dir);
+                result
+            }
+        };
+        push(FEED).await.unwrap();
+        let Err(Error::VersionExists(why)) = push(FEED).await else {
+            panic!("the re-push was not refused");
+        };
+        assert!(why.contains("an admin can delete it for good"), "{why}");
+
+        // Another feed takes the same build: a delete here would leave its
+        // bytes in place and refuse new ones, so it is not offered.
+        push("other").await.unwrap();
+        let Err(Error::VersionExists(why)) = push(FEED).await else {
+            panic!("the re-push was not refused");
+        };
+        assert!(!why.contains("for good"), "{why}");
+        assert!(why.contains("Push it as a new version"), "{why}");
+    }
+
     #[test]
     fn a_refused_push_explains_the_state_and_the_way_out() {
         let v = NuGetVersion::parse("11.3.0").unwrap();
@@ -852,6 +933,7 @@ mod tests {
             &v,
             Some(&unlisted),
             OverwriteMode::Disabled,
+            DeleteForGood::No,
         );
         assert!(
             why.starts_with("octave.install 11.3.0 already exists in this feed (unlisted"),
@@ -866,10 +948,47 @@ mod tests {
             let v = NuGetVersion::parse(other).unwrap();
             assert_eq!(new_version_advice(&v), "Push it as a new version.");
         }
-        let pre_only = already_here("p", &v, None, OverwriteMode::PrereleaseOnly);
+        let pre_only = already_here(
+            "p",
+            &v,
+            None,
+            OverwriteMode::PrereleaseOnly,
+            DeleteForGood::No,
+        );
         assert!(
             pre_only.contains("only pre-release versions may be overwritten"),
             "{pre_only}"
+        );
+        // Deleting for good is offered only where the feed allows it, and
+        // with what it costs; the longest variant still fits a status line.
+        assert!(!why.contains("for good"), "{why}");
+        let by_admin = already_here(
+            "octave.install",
+            &v,
+            Some(&unlisted),
+            OverwriteMode::Disabled,
+            DeleteForGood::Admin,
+        );
+        assert!(
+            by_admin.contains("an admin can delete it for good (yanuget admin delete --yes)"),
+            "{by_admin}"
+        );
+        assert!(by_admin.contains("keeps the old build"), "{by_admin}");
+        assert!(
+            by_admin.len() <= 400,
+            "{} chars: {by_admin}",
+            by_admin.len()
+        );
+        let by_pusher = already_here(
+            "p",
+            &v,
+            None,
+            OverwriteMode::Disabled,
+            DeleteForGood::PushKey,
+        );
+        assert!(
+            by_pusher.contains("delete it for good (nuget delete)"),
+            "{by_pusher}"
         );
     }
 

@@ -334,6 +334,8 @@ pub async fn run_with_space(
         other_license_policies: Vec::new(),
         // Set per item in `migrate_one` as well: as the source lists it.
         unlisted: false,
+        // Advice for a person pushing by hand.
+        delete_for_good: indexing::DeleteForGood::No,
     };
 
     let outcomes: Vec<Outcome> = stream::iter(work)

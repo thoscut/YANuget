@@ -13,7 +13,7 @@ use super::helpers::{
 use super::{AppState, FeedCounters};
 use crate::config::OverwriteMode;
 use crate::error::{Error, Result};
-use crate::indexing::{self, IndexOptions};
+use crate::indexing::{self, DeleteForGood, IndexOptions};
 use crate::retention::{self, RetentionPolicy};
 use crate::space::Reservation;
 use crate::storage::TempPath;
@@ -46,6 +46,13 @@ pub(super) async fn push_package(
             Vec::new()
         },
         unlisted: false,
+        delete_for_good: if state.feed.hard_delete_enabled {
+            DeleteForGood::PushKey
+        } else if state.feed.admin.is_enabled() {
+            DeleteForGood::Admin
+        } else {
+            DeleteForGood::No
+        },
     };
     let state = state.clone();
     let warnings = detached(async move {
@@ -357,4 +364,30 @@ pub(super) async fn push_symbol_package(
         "indexed symbol package",
     );
     Ok(StatusCode::CREATED.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `T1-8`: a license reason is the package's own text, and may hold
+    /// anything. A warning that is not a valid header value is dropped
+    /// without a word, so the reason has to be made one.
+    #[test]
+    fn a_flag_reason_that_is_no_header_value_is_made_one() {
+        let result = indexing::IndexResult {
+            id: "Pkg".into(),
+            version: crate::version::NuGetVersion::parse("1.0.0").unwrap(),
+            pending: false,
+            flag_reason: Some("MIT\nÄ\u{7f}".into()),
+        };
+        let warnings = push_warnings("dev", &result, 0);
+        assert_eq!(
+            warnings,
+            ["Pkg 1.0.0 was flagged by the license policy of feed dev: MIT???"]
+        );
+        for warning in &warnings {
+            assert!(HeaderValue::from_str(warning).is_ok(), "{warning:?}");
+        }
+    }
 }
