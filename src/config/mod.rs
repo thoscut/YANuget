@@ -610,7 +610,7 @@ mod tests {
         };
         let err = config.resolved_feeds().unwrap_err().to_string();
         assert_eq!(err.matches("configuration error").count(), 1, "{err}");
-        assert!(err.contains("feed \"mirror\": mirror upstream"), "{err}");
+        assert!(err.contains("feed mirror: mirror upstream"), "{err}");
     }
 
     #[test]
@@ -969,7 +969,7 @@ mod tests {
         )
         .unwrap();
         let err = config.resolved_feeds().unwrap_err().to_string();
-        assert!(err.contains("\"up\"") && err.contains("token"), "{err}");
+        assert!(err.contains("feed up:") && err.contains("token"), "{err}");
     }
 
     /// Apply `vars` as the environment on top of `config`.

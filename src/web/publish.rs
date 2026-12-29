@@ -155,6 +155,20 @@ fn push_warnings(
         ));
     }
     if let Some(reason) = &result.flag_reason {
+        // `P3-3`: the way out depends on why. A blocked license stays
+        // refused even when it is also allowed, and a package without one
+        // has nothing to add to a list.
+        let way_out = if reason == "package declares no license" {
+            "If that is acceptable to you, ask an admin to set \
+             license_policy.allow_unlicensed = true; otherwise publish a new version that \
+             declares a license."
+        } else if reason.ends_with(" is blocked") {
+            "If the license is acceptable to you, ask an admin to remove it from \
+             license_policy.blocked; otherwise publish a new version under another license."
+        } else {
+            "If the license is acceptable to you, ask an admin to add it to \
+             license_policy.allowed; otherwise publish a new version under an allowed license."
+        };
         // A header value is one line of visible ASCII; the reason may not be.
         let reason: String = reason
             .chars()
@@ -168,9 +182,7 @@ fn push_warnings(
             .collect();
         warnings.push(format!(
             "{id} {v} was flagged by the license policy of feed {feed}: {reason}. The \
-             version was accepted and is marked; an admin may disable it. If the license \
-             is acceptable to you, ask an admin to add it to license_policy.allowed; \
-             otherwise publish a new version under an allowed license."
+             version was accepted and is marked; an admin may disable it. {way_out}"
         ));
     }
     if pruned > 0 {
@@ -466,5 +478,31 @@ mod tests {
             "{}",
             warnings[0]
         );
+        // `P3-3`: a blocked license and a missing one have their own way out.
+        for (reason, way_out) in [
+            (
+                "license \"GPL-3.0-only\" is blocked",
+                "ask an admin to remove it from license_policy.blocked; otherwise publish \
+                 a new version under another license.",
+            ),
+            (
+                "package declares no license",
+                "ask an admin to set license_policy.allow_unlicensed = true; otherwise \
+                 publish a new version that declares a license.",
+            ),
+        ] {
+            let result = indexing::IndexResult {
+                pending: false,
+                flag_reason: Some(reason.into()),
+                ..result.clone()
+            };
+            let warnings = push_warnings("stable", None, &result, 0);
+            assert!(warnings[0].ends_with(way_out), "{}", warnings[0]);
+            assert!(
+                !warnings[0].contains("license_policy.allowed"),
+                "{}",
+                warnings[0]
+            );
+        }
     }
 }

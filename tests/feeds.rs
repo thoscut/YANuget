@@ -145,6 +145,22 @@ async fn the_root_names_the_feeds_instead_of_a_bare_404() {
     assert_eq!(docs.headers()["location"], "/dev/docs/");
     let page = get("/docs/clients/", "text/html").await.unwrap();
     assert_eq!(page.headers()["location"], "/dev/docs/clients/");
+    // `T3-3`: the path is passed on as it came, still encoded, with its
+    // query; an encoded line break is no server error.
+    for (from, to) in [
+        ("/docs", "/dev/docs/"),
+        ("/docs/a%0ab", "/dev/docs/a%0ab"),
+        ("/docs/a%3Fb", "/dev/docs/a%3Fb"),
+        ("/docs/x?y=1", "/dev/docs/x?y=1"),
+    ] {
+        let resp = get(from, "text/html").await.unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT,
+            "{from}"
+        );
+        assert_eq!(resp.headers()["location"], to, "{from}");
+    }
 }
 
 #[tokio::test]
@@ -469,6 +485,58 @@ async fn a_no_op_relist_or_approve_changes_nothing_and_says_why() {
     );
 }
 
+/// `T3-2`: the selection form's "List again" marks only the versions it
+/// relists. One that was listed already keeps following a mirror's
+/// upstream, as after the single relist above.
+#[tokio::test]
+async fn a_bulk_relist_marks_only_the_versions_it_relists() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        c.admin_api_key = Some(ADMIN_KEY.into());
+        c.feeds = vec![feed("dev")];
+    })
+    .await;
+    for v in ["1.0.0", "2.0.0"] {
+        push_to(
+            &server,
+            "/dev/api/v2/package",
+            API_KEY,
+            build_nupkg("Bulk.Relist", v, b"x"),
+        )
+        .await;
+    }
+    let unlist = server
+        .client
+        .delete(server.url("/dev/api/v2/package/bulk.relist/2.0.0"))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlist.status(), reqwest::StatusCode::NO_CONTENT);
+    let resp = admin_bulk(
+        &server,
+        "/dev",
+        "bulk.relist",
+        ADMIN_KEY,
+        "op=relist&v=1.0.0&v=2.0.0",
+    )
+    .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+
+    let db = SqliteDatabase::connect(&server._dir.path().join("yanuget.db").to_string_lossy())
+        .await
+        .unwrap();
+    for (v, set) in [("1.0.0", false), ("2.0.0", true)] {
+        let m = db
+            .get_membership("dev", "bulk.relist", &NuGetVersion::parse(v).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(m.listed, "{v}");
+        assert_eq!(m.listing_set, set, "{v}");
+    }
+}
+
 #[tokio::test]
 async fn admin_can_move_and_copy_versions_into_a_feed_it_administers() {
     let server = spawn_feeds(|c| {
@@ -737,13 +805,18 @@ async fn the_admin_client_promotes_and_approves_across_rings() {
         .await
         .is_success());
 
-    // The server's own reason comes through.
+    // The server's own reason comes through, as a sentence (`D3-9`).
     let err = client("/stable", ADMIN_KEY)
         .run(Action::Promote, "Cli.Pkg", "1.0.0")
         .await
         .unwrap_err()
         .to_string();
-    assert!(err.contains("no promotion target"), "{err}");
+    assert_eq!(
+        err,
+        "promote Cli.Pkg 1.0.0: feed stable has no promotes_to feed, so there is nothing \
+         to promote to; set promotes_to in its [[feeds]] entry (see \
+         /docs/feeds/#release-rings)"
+    );
 
     let err = client("/dev", "wrong-key")
         .run(Action::Disable, "Cli.Pkg", "1.0.0")

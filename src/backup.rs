@@ -153,11 +153,18 @@ pub struct LostVersion {
     pub feed: String,
     pub id: String,
     pub version: String,
+    /// The feeds that hold the version in the backup: a promotion since the
+    /// backup loses only its entry in the target feed, not the version.
+    pub kept_in: Vec<String>,
 }
 
 impl std::fmt::Display for LostVersion {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} {} ({})", self.id, self.version, self.feed)
+        write!(f, "{} {} ({}", self.id, self.version, self.feed)?;
+        if !self.kept_in.is_empty() {
+            write!(f, "; the version stays in {}", self.kept_in.join(", "))?;
+        }
+        write!(f, ")")
     }
 }
 
@@ -188,10 +195,23 @@ pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<
     } else {
         Ok(Contents::default())
     };
+    // The innermost cause only, once: sqlx repeats its source in its own
+    // message, and the path is the database the prompt is about.
     let (live, unreadable) = match live {
         Ok(live) => (live, None),
-        Err(e) => (Contents::default(), Some(format!("{e:#}"))),
+        Err(e) => (Contents::default(), Some(short_cause(&e))),
     };
+    let mut backed_up_in: std::collections::HashMap<(&str, &str), Vec<String>> =
+        std::collections::HashMap::new();
+    for (feed, id, version) in &backed_up {
+        backed_up_in
+            .entry((id.as_str(), version.as_str()))
+            .or_default()
+            .push(feed.clone());
+    }
+    for feeds in backed_up_in.values_mut() {
+        feeds.sort();
+    }
     let live_entries = live.memberships.len() as u64;
     let lost = live
         .memberships
@@ -204,6 +224,10 @@ pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<
             ))
         })
         .map(|m| LostVersion {
+            kept_in: backed_up_in
+                .get(&(m.lower_id.as_str(), m.normalized_version.as_str()))
+                .cloned()
+                .unwrap_or_default(),
             feed: m.feed,
             id: m.id,
             version: m.version,
@@ -217,6 +241,19 @@ pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<
         lost,
         unreadable,
     }))
+}
+
+/// The innermost cause of `e`, without SQLite's `(code: N)` prefix:
+/// "file is not a database".
+fn short_cause(e: &anyhow::Error) -> String {
+    let cause = e.root_cause().to_string();
+    match cause
+        .strip_prefix("(code: ")
+        .and_then(|c| c.split_once(") "))
+    {
+        Some((_, rest)) => rest.to_string(),
+        None => cause,
+    }
 }
 
 /// What a database holds, as a restore plan compares it.

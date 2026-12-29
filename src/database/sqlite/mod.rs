@@ -191,6 +191,13 @@ impl SqliteDatabase {
     async fn write_tx(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>> {
         Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
     }
+
+    /// Close the pool: wait for the connections in use to come back, then
+    /// close every one, so SQLite checkpoints the WAL and lets go of the
+    /// file. Any clone of this database is closed with it.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
 }
 
 #[async_trait]
@@ -240,8 +247,10 @@ impl PackageDatabase for SqliteDatabase {
         membership: &Membership,
         drop_files: bool,
         others: &[(String, crate::policy::PolicyOutcome)],
+        nameable: &[String],
     ) -> Result<Vec<PackageFile>> {
-        packages::replace_pending_version(self, package, membership, drop_files, others).await
+        packages::replace_pending_version(self, package, membership, drop_files, others, nameable)
+            .await
     }
 
     async fn approved_in(&self, id: &str, version: &NuGetVersion) -> Result<Vec<String>> {

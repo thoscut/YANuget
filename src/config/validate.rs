@@ -180,7 +180,7 @@ pub(super) fn checked_retention(
 ) -> Result<RetentionConfig> {
     if retention.max_age_days == Some(0) {
         return Err(Error::Config(format!(
-            "feed {feed:?}: retention.max_age_days = 0 would delete every version that is not \
+            "feed {feed}: retention.max_age_days = 0 would delete every version that is not \
              pinned at the next cleanup; leave it unset to keep versions of any age"
         )));
     }
@@ -209,7 +209,7 @@ fn id_prefixes(raw: &[String], feed: &str, key: &str) -> Result<Vec<String>> {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'));
         if !valid || prefix.len() > crate::validation::MAX_ID_LENGTH {
             return Err(Error::Config(format!(
-                "feed {feed:?}: invalid {key} entry {entry:?}"
+                "feed {feed}: invalid {key} entry {entry:?}"
             )));
         }
         prefixes.push(prefix.to_string());

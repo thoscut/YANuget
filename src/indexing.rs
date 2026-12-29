@@ -373,6 +373,7 @@ async fn index_inner(
         Swap::PendingOnly {
             drop_files: !same_content,
             others: &others,
+            nameable: &options.nameable_feeds,
         }
     } else {
         Swap::Any
@@ -418,6 +419,7 @@ enum Swap<'a> {
     PendingOnly {
         drop_files: bool,
         others: &'a [(String, policy::PolicyOutcome)],
+        nameable: &'a [String],
     },
 }
 
@@ -434,8 +436,12 @@ impl Swap<'_> {
                 .replace_version(package, membership)
                 .await
                 .map(|()| Vec::new()),
-            Swap::PendingOnly { drop_files, others } => {
-                db.replace_pending_version(package, membership, drop_files, others)
+            Swap::PendingOnly {
+                drop_files,
+                others,
+                nameable,
+            } => {
+                db.replace_pending_version(package, membership, drop_files, others, nameable)
                     .await
             }
         }
@@ -676,6 +682,8 @@ fn already_here(
     same_content: bool,
 ) -> String {
     let normalized = version.normalized();
+    // The single implicit feed has a name nobody gave it.
+    let implicit = feed == crate::config::DEFAULT_FEED;
     if same_content {
         // Still a refusal (`409`, as clients expect), but one to ignore.
         const SKIP: &str = "In CI, dotnet nuget push --skip-duplicate treats this as success.";
@@ -715,20 +723,34 @@ fn already_here(
         _ => "overwriting is off (allow_overwrite = false)",
     };
     // Second, and only where it works: a delete for good breaks every client
-    // that already has the old build cached under the same version.
+    // that already has the old build cached under the same version. The
+    // admin's command is given whole, to copy (`P3-10`).
     let delete = match delete {
-        DeleteForGood::No => "",
-        DeleteForGood::PushKey => {
-            " If no client has it yet, delete it for good (nuget delete) and push again; \
-             a client that has it keeps the old build."
-        }
+        DeleteForGood::No => String::new(),
+        DeleteForGood::PushKey => " If no client has it yet, delete it for good (nuget \
+             delete) and push again; a client that has it keeps the old build."
+            .to_string(),
         DeleteForGood::Admin => {
-            " If no client has it yet, an admin can delete it for good (yanuget admin \
-             delete --yes) and you push again; a client that has it keeps the old build."
+            let named = if implicit {
+                String::new()
+            } else {
+                format!(" --feed {feed}")
+            };
+            format!(
+                " If no client has it yet, an admin can delete it for good (yanuget \
+                 admin{named} delete {id} {normalized} --yes) and you push again; a client \
+                 that has it keeps the old build."
+            )
         }
     };
+    // In the words of the identical re-push above: "in feed dev".
+    let place = if implicit {
+        "this feed".to_string()
+    } else {
+        format!("feed {feed}")
+    };
     format!(
-        "{id} {normalized} already exists in this feed{condition}, and {rule}. {}{delete}",
+        "{id} {normalized} already exists in {place}{condition}, and {rule}. {}{delete}",
         new_version_advice(version)
     )
 }
@@ -1031,7 +1053,7 @@ mod tests {
         // with what it costs; the longest variant still fits a status line.
         assert!(!why.contains("for good"), "{why}");
         let by_admin = already_here(
-            FEED,
+            "chocolatey-community",
             "octave.install",
             &v,
             Some(&unlisted),
@@ -1040,10 +1062,20 @@ mod tests {
             false,
         );
         assert!(
-            by_admin.contains("an admin can delete it for good (yanuget admin delete --yes)"),
+            by_admin.contains(
+                "an admin can delete it for good (yanuget admin --feed chocolatey-community \
+                 delete octave.install 11.3.0 --yes)"
+            ),
             "{by_admin}"
         );
         assert!(by_admin.contains("keeps the old build"), "{by_admin}");
+        // `P3-10`: a named feed is named, as the identical re-push does.
+        assert!(
+            by_admin.starts_with(
+                "octave.install 11.3.0 already exists in feed chocolatey-community (unlisted"
+            ),
+            "{by_admin}"
+        );
         assert!(
             by_admin.len() <= crate::error::MAX_REASON,
             "{} chars: {by_admin}",
@@ -1682,7 +1714,15 @@ mod tests {
 
         let err = push_gpl(&storage, &db, "intake", &opts).await.unwrap_err();
         assert!(matches!(err, Error::PolicyViolation(_)), "{err:?}");
-        assert!(err.to_string().contains("prod"), "{err}");
+        // `T3-4`: prod is named only where anyone may read it.
+        assert!(!err.to_string().contains("prod"), "{err}");
+        assert!(err.to_string().contains("in another feed"), "{err}");
+        let named = IndexOptions {
+            nameable_feeds: vec!["prod".into()],
+            ..opts.clone()
+        };
+        let err = push_gpl(&storage, &db, "intake", &named).await.unwrap_err();
+        assert!(err.to_string().contains("in feed 'prod'"), "{err}");
         let kept = db
             .get_package_data("contoso.utils", &v123())
             .await

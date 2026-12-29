@@ -507,12 +507,15 @@ pub trait PackageDatabase: Send + Sync {
     /// holding the version whose verdict blocks it refuses the replacement
     /// with [`Error::PolicyViolation`](crate::error::Error::PolicyViolation),
     /// and every other feed listed there has its flag set from its verdict.
+    /// The refusal names that feed only if it is in `nameable`, the feeds
+    /// anyone may read; otherwise it says "another feed".
     async fn replace_pending_version(
         &self,
         package: &Package,
         membership: &Membership,
         drop_files: bool,
         others: &[(String, crate::policy::PolicyOutcome)],
+        nameable: &[String],
     ) -> Result<Vec<PackageFile>>;
 
     /// The feeds in which a version is approved (held and not pending).

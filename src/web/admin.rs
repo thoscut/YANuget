@@ -221,9 +221,18 @@ pub(super) struct AdminPackageQuery {
     file: Option<String>,
 }
 
+/// The most versions a report URL may name. Each is looked up before the
+/// notice is shown, so a crafted link with thousands would cost as many
+/// queries on every view (`T3-7`); a longer list gets no notice, like any
+/// list that does not hold up.
+const MAX_REPORT_VERSIONS: usize = 500;
+
 /// The versions a report URL names: one, or a comma-separated list after a
 /// selection. Any that does not parse makes the whole list worthless.
 fn report_versions(v: &str) -> Option<Vec<NuGetVersion>> {
+    if v.split(',').nth(MAX_REPORT_VERSIONS).is_some() {
+        return None;
+    }
     v.split(',')
         .map(|v| NuGetVersion::parse(v).ok())
         .collect::<Option<Vec<_>>>()
@@ -1103,6 +1112,8 @@ pub(super) async fn admin_approve(
     // `P2-7`: "already approved" in a feed that approves nothing reads as if
     // someone had; most likely the wrong feed was named. Say so, and which
     // feed was probably meant when exactly one other requires approval.
+    // That feed may be read-gated: unlike a push refusal (`P2-6`, `T3-4`)
+    // this is said only to the feed's admin, never to a pusher.
     if !before.pending && !state.feed.requires_approval {
         url.push_str("&gate=none");
         let mut gated = state
@@ -1183,9 +1194,16 @@ pub(super) async fn admin_promote(
     check_id(&id)?;
     require_admin_action(&state, &headers, &body)?;
     let Some(target) = &state.feed.promotes_to else {
-        return Err(Error::BadRequest(
-            "this feed has no promotion target".into(),
-        ));
+        // `D3-9`: what is missing, and where it is set.
+        let feed = if state.feed.prefix.is_empty() {
+            "this feed".to_string()
+        } else {
+            format!("feed {}", state.feed.name)
+        };
+        return Err(Error::BadRequest(format!(
+            "{feed} has no promotes_to feed, so there is nothing to promote to; set \
+             promotes_to in its [[feeds]] entry (see /docs/feeds/#release-rings)"
+        )));
     };
     let v = parse_version(&version)?;
     // The target must be a known feed; the copy clears its policy and gate.
@@ -1417,4 +1435,25 @@ pub(super) async fn admin_retention_run(
 
 fn admin_package_url(prefix: &str, id: &str) -> String {
     format!("{prefix}/admin/packages/{}", id.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_names_a_bounded_number_of_versions() {
+        let list = |n: usize| {
+            (0..n)
+                .map(|i| format!("1.0.{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert_eq!(
+            report_versions(&list(MAX_REPORT_VERSIONS)).map(|v| v.len()),
+            Some(MAX_REPORT_VERSIONS)
+        );
+        assert!(report_versions(&list(MAX_REPORT_VERSIONS + 1)).is_none());
+        assert!(report_versions("1.0.0,nope").is_none());
+    }
 }

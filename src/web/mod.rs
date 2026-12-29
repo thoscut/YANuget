@@ -117,8 +117,16 @@ pub fn build_app(states: Vec<AppState>) -> Router {
             .find(|s| !s.feed.read_auth.is_enabled() && s.config.enable_web_ui)
             .map(|s| format!("{}/docs/", s.feed.prefix))
         {
-            let to_docs = move |path: Option<axum::extract::Path<String>>| {
-                let target = format!("{docs}{}", path.map(|p| p.0).unwrap_or_default());
+            // Built from the request's own path, still percent-encoded, and
+            // its query: a decoded path could hold a character no header may
+            // (`/docs/a%0ab`), or turn an encoded `?` into a query (`T3-3`).
+            let to_docs = move |uri: axum::http::Uri| {
+                let rest = uri.path().strip_prefix("/docs").unwrap_or_default();
+                let rest = rest.strip_prefix('/').unwrap_or(rest);
+                let target = match uri.query() {
+                    Some(q) => format!("{docs}{rest}?{q}"),
+                    None => format!("{docs}{rest}"),
+                };
                 async move { axum::response::Redirect::temporary(&target) }
             };
             top = top

@@ -21,6 +21,9 @@ pub struct Report {
     pub warnings: Vec<String>,
     /// Worth knowing; nothing to fix.
     pub notes: Vec<String>,
+    /// The configuration did not load, so the check stopped at its first
+    /// error: there may be more behind it.
+    pub stopped: bool,
 }
 
 impl Report {
@@ -41,6 +44,7 @@ pub fn check(path: Option<&str>) -> Report {
         Ok(c) => c,
         Err(e) => {
             report.errors.push(e.to_string());
+            report.stopped = true;
             return report;
         }
     };
@@ -53,12 +57,21 @@ pub fn check(path: Option<&str>) -> Report {
     report
 }
 
+/// "feed dev", "feeds dev, stable" (`P3-12`).
+fn feed_list(names: &[&str]) -> String {
+    match names {
+        [one] => format!("feed {one}"),
+        _ => format!("feeds {}", names.join(", ")),
+    }
+}
+
 /// The checks after loading, on an already loaded configuration.
 pub fn check_loaded(config: &Config, report: &mut Report) {
     let feeds = match config.resolved_feeds() {
         Ok(f) => f,
         Err(e) => {
             report.errors.push(e.to_string());
+            report.stopped = true;
             return;
         }
     };
@@ -215,8 +228,8 @@ pub fn startup_warnings(config: &Config, feeds: &[ResolvedFeed]) -> Vec<String> 
     for (warning, names) in grouped {
         warnings.push(match warning.global {
             Some(setting) => format!(
-                "{setting} (global, used by feeds {}): {}",
-                names.join(", "),
+                "{setting} (global, used by {}): {}",
+                feed_list(&names),
                 warning.text
             ),
             None if names.len() == 1 => format!("feed {}: {}", names[0], warning.text),
@@ -328,7 +341,7 @@ fn short_key_warnings(config: &Config, feeds: &[ResolvedFeed]) -> Vec<String> {
         if config.feeds.is_empty() {
             String::new()
         } else {
-            format!(" (global, used by feeds {})", names.join(", "))
+            format!(" (global, used by {})", feed_list(names))
         }
     };
     if !global_push.is_empty() {
@@ -460,8 +473,27 @@ fn retention_warnings(config: &Config, feed: &ResolvedFeed) -> Vec<FeedWarning> 
         .collect()
 }
 
+/// What the startup log notes for a feed that prunes on push, and
+/// `config check` with it (`P3-1`): previewing the rules with
+/// `interval_hours = 0` still deletes on every push.
+pub fn prune_on_push_note(feed: &ResolvedFeed) -> Option<String> {
+    (feed.retention.enabled && feed.retention.prune_on_push && feed.retention.has_limits()).then(
+        || {
+            format!(
+                "prune_on_push: each push removes the older versions of its package right \
+                 away; {}/admin/retention previews the rules, so set prune_on_push = false \
+                 while previewing",
+                feed.prefix
+            )
+        },
+    )
+}
+
 fn check_feed(feed: &ResolvedFeed, report: &mut Report) {
     let name = &feed.name;
+    if let Some(note) = prune_on_push_note(feed) {
+        report.notes.push(format!("feed {name}: {note}"));
+    }
     // A preview key in another role is among the startup warnings.
     if feed.preview_api_key.is_some() && !feed.requires_approval {
         report.notes.push(format!(
@@ -574,6 +606,47 @@ mod tests {
         report
     }
 
+    /// `P3-1`: what the startup log notes about pruning on push, the check
+    /// notes too, for the feeds that do.
+    #[test]
+    fn prune_on_push_is_noted_as_the_startup_log_does() {
+        let config = Config {
+            tls_enabled: false,
+            retention: crate::config::RetentionConfig {
+                enabled: true,
+                prune_on_push: true,
+                keep_latest_stable: Some(3),
+                ..Default::default()
+            },
+            feeds: vec![
+                FeedConfig {
+                    name: "dev".into(),
+                    ..Default::default()
+                },
+                FeedConfig {
+                    name: "kept".into(),
+                    retention: Some(crate::config::RetentionConfig::default()),
+                    ..Default::default()
+                },
+            ],
+            ..Config::default()
+        };
+        let report = checked(config);
+        let noted: Vec<&String> = report
+            .notes
+            .iter()
+            .filter(|n| n.contains("prune_on_push"))
+            .collect();
+        assert_eq!(noted.len(), 1, "{report:?}");
+        assert!(
+            noted[0].starts_with(
+                "feed dev: prune_on_push: each push removes the older versions of its package"
+            ),
+            "{report:?}"
+        );
+        assert!(noted[0].contains("/dev/admin/retention"), "{report:?}");
+    }
+
     #[test]
     fn pending_only_without_a_gate_is_warned_about() {
         use crate::config::OverwriteMode;
@@ -657,7 +730,7 @@ mod tests {
                 .warnings
                 .iter()
                 .any(|w| w
-                    .starts_with("a push key in api_key (global, used by feeds stage) is shorter")),
+                    .starts_with("a push key in api_key (global, used by feed stage) is shorter")),
             "{report:?}"
         );
         assert!(!report.warnings.iter().any(|w| w.contains("production")));
@@ -1113,7 +1186,10 @@ mod tests {
         let mut report = Report::default();
         check_stored_feeds(&config, &mut report).await;
         assert_eq!(report.warnings.len(), 1, "{report:?}");
-        assert!(report.warnings[0].contains("\"old\""), "{report:?}");
+        assert!(
+            report.warnings[0].starts_with("feed old is not configured"),
+            "{report:?}"
+        );
         assert!(report.notes.is_empty(), "{report:?}");
     }
 }

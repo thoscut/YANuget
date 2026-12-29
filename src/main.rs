@@ -345,14 +345,9 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
         // Push-time pruning does not wait for anything: previewing the rules
         // with `interval_hours = 0` still deletes on every push, which the
         // log used to say nothing about.
-        if feed.retention.enabled && feed.retention.prune_on_push && feed.retention.has_limits() {
-            tracing::info!(
-                feed = %feed.name,
-                "prune_on_push: each push removes the older versions of its package right \
-                 away; {}/admin/retention previews the rules, so set prune_on_push = false \
-                 while previewing",
-                feed.prefix
-            );
+        // `config check` notes the same, in the same words.
+        if let Some(note) = yanuget::config_check::prune_on_push_note(feed) {
+            tracing::info!(feed = %feed.name, "{note}");
         }
 
         // Background retention sweep per feed, when enabled.
@@ -577,10 +572,16 @@ fn banner(
         let label = if i == 0 { "Admin" } else { "" };
         row(label, &format!("{base}{}/admin", feed.prefix));
     }
-    // The documentation is part of each feed's gallery, so with `[[feeds]]`
-    // it lives under a feed's prefix, and not at all without the web UI.
+    // The documentation is part of each feed's gallery, and not there at
+    // all without the web UI. With `[[feeds]]`, `/docs/` at the root leads
+    // to the first feed anyone may read, so the banner names that one
+    // address (`T3-6`); only when every feed is read-gated is there none.
     if let (true, Some(first)) = (config.enable_web_ui, feeds.first()) {
-        row("Documentation", &format!("{base}{}/docs/", first.prefix));
+        let at_root = feeds
+            .iter()
+            .any(|f| f.prefix.is_empty() || f.read_api_key.is_none());
+        let prefix = if at_root { "" } else { first.prefix.as_str() };
+        row("Documentation", &format!("{base}{prefix}/docs/"));
     }
     let names: Vec<&str> = feeds.iter().map(|f| f.name.as_str()).collect();
     row("Feeds", &names.join(", "));
@@ -652,9 +653,10 @@ async fn run_backup(config_path: Option<&str>, args: BackupArgs) -> anyhow::Resu
         .await?;
     let m = &s.manifest;
     println!(
-        "Backed up {} package versions, {} files ({}) from {} to {}: {} copied ({}), {} removed.",
-        m.packages,
+        "Backed up {}, {} file{} ({}) from {} to {}: {} copied ({}), {} removed.",
+        package_versions(m.packages),
         m.files,
+        if m.files == 1 { "" } else { "s" },
         indicatif::HumanBytes(m.bytes),
         yanuget::backup::target(&config),
         args.dest.display(),
@@ -697,15 +699,22 @@ async fn run_restore(config_path: Option<&str>, args: RestoreArgs) -> anyhow::Re
     )
     .await?;
     println!(
-        "Restored the backup of {} ({} package versions, {} files) into {}: {} copied, {} removed.",
+        "Restored the backup of {} ({}, {} file{}) into {}: {} copied, {} removed.",
         s.manifest.created.strftime("%Y-%m-%d %H:%M:%S UTC"),
-        s.manifest.packages,
+        package_versions(s.manifest.packages),
         s.manifest.files,
+        if s.manifest.files == 1 { "" } else { "s" },
         yanuget::backup::target(&config),
         s.copied,
         s.removed,
     );
     Ok(())
+}
+
+/// "1 package version", "4 package versions": as `backup`, the restore
+/// prompt and the line after a restore count them.
+fn package_versions(n: u64) -> String {
+    format!("{n} package version{}", if n == 1 { "" } else { "s" })
 }
 
 /// What `restore --force` is about to replace, by name: "2 removed" after
@@ -718,7 +727,7 @@ fn describe_restore_plan(plan: &yanuget::backup::RestorePlan, now: jiff::Timesta
     const SHOWN: usize = 20;
     /// A backup older than this is pointed out.
     const OLD: i64 = 7 * 24 * 3600;
-    let versions = |n: u64| format!("{n} package version{}", if n == 1 { "" } else { "s" });
+    let versions = package_versions;
     let mut out = format!(
         "The target already holds data ({}).\n",
         plan.existing.join(", ")
@@ -747,7 +756,7 @@ fn describe_restore_plan(plan: &yanuget::backup::RestorePlan, now: jiff::Timesta
         let _ = writeln!(
             out,
             "The live database could not be read ({reason}); its versions cannot be \
-             listed, and everything in it is replaced."
+             listed, and everything in it is replaced, which is what a restore is for."
         );
         return out;
     }
@@ -771,8 +780,8 @@ fn describe_restore_plan(plan: &yanuget::backup::RestorePlan, now: jiff::Timesta
         0 => {
             let _ = writeln!(
                 out,
-                "It holds {held}; all of them are in the backup, and changes to them \
-                 since the backup are lost."
+                "The data directory holds {held}; all of them are in the backup, and \
+                 changes to them since the backup are lost."
             );
         }
         lost => {
@@ -784,7 +793,8 @@ fn describe_restore_plan(plan: &yanuget::backup::RestorePlan, now: jiff::Timesta
             };
             let _ = writeln!(
                 out,
-                "It holds {held}; {what} not in the backup and will be lost:"
+                "The data directory holds {held}; {what} not in the backup and will be \
+                 lost:"
             );
             for version in plan.lost.iter().take(SHOWN) {
                 let _ = writeln!(out, "  {version}");
@@ -1467,8 +1477,25 @@ mod tests {
             "{out}"
         );
         assert!(!out.contains(":5000/v3/index.json"), "{out}");
-        // The documentation is a feed's page too.
-        assert!(out.contains("https://127.0.0.1:5000/dev/docs/"), "{out}");
+        // `T3-6`: the documentation is a feed's page too, and the root's
+        // `/docs/` picks the feed, so that is the one address named.
+        assert!(out.contains("https://127.0.0.1:5000/docs/"), "{out}");
+        assert!(!out.contains("/dev/docs/"), "{out}");
+        // With every feed read-gated the root has no `/docs/`.
+        let gated = render_with(
+            SocketAddr::from(([127, 0, 0, 1], 5000)),
+            &["dev", "stable"],
+            Some("a-key-long-enough-for-anything-0123"),
+            |c| {
+                for f in &mut c.feeds {
+                    f.read_api_key = Some("a-read-key-long-enough-0123456789".into());
+                }
+            },
+        );
+        assert!(
+            gated.contains("https://127.0.0.1:5000/dev/docs/"),
+            "{gated}"
+        );
     }
 
     #[test]
@@ -1631,6 +1658,7 @@ mod tests {
                     feed: "dev".into(),
                     id: "Foo".into(),
                     version: v.to_string(),
+                    kept_in: Vec::new(),
                 })
                 .collect(),
             unreadable: unreadable.map(str::to_string),
@@ -1654,7 +1682,7 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("It holds 4 package versions; all of them are in the backup, and changes to them since the backup are lost."),
+            said.contains("The data directory holds 4 package versions; all of them are in the backup, and changes to them since the backup are lost."),
             "{said}"
         );
         assert!(!said.contains("goes back to its state"), "{said}");
@@ -1676,7 +1704,7 @@ mod tests {
         );
         assert!(
             said.contains(
-                "It holds 5 package versions (7 feed entries); 1 feed entry is not in the backup and will be lost:\n  Foo 3.0.0 (dev)\n"
+                "The data directory holds 5 package versions (7 feed entries); 1 feed entry is not in the backup and will be lost:\n  Foo 3.0.0 (dev)\n"
             ),
             "{said}"
         );
@@ -1685,7 +1713,9 @@ mod tests {
             now,
         );
         assert!(
-            same.contains("It holds 2 package versions; 1 is not in the backup and will be lost:"),
+            same.contains(
+                "The data directory holds 2 package versions; 1 is not in the backup and will be lost:"
+            ),
             "{same}"
         );
     }
@@ -1705,10 +1735,10 @@ mod tests {
             now,
         );
         assert!(
-            said.contains("The live database could not be read (file is not a database); its versions cannot be listed, and everything in it is replaced."),
+            said.contains("The live database could not be read (file is not a database); its versions cannot be listed, and everything in it is replaced, which is what a restore is for."),
             "{said}"
         );
-        assert!(!said.contains("It holds"), "{said}");
+        assert!(!said.contains("directory holds"), "{said}");
     }
 
     #[test]

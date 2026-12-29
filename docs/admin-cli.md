@@ -22,8 +22,8 @@ yanuget admin --feed production approve Contoso.Utils 1.4.0
 | `delete ID VERSION --yes` | Remove the version from this feed. Cannot be undone. |
 
 Each prints one line on success and exits `0`; on failure it prints the
-server's reason (`this feed has no promotion target`, the target's license
-policy, …) and exits `1`. The line names the feed when there are several
+server's reason (`feed dev has no promotes_to feed, so there is nothing to
+promote to; …`, the target's license policy, …) and exits `1`. The line names the feed when there are several
 (`approved Contoso.Utils 1.4.0 in feed production`), and says when nothing
 changed because the version already was in that state
 (`Contoso.Utils 1.4.0 was already approved in feed production; nothing
@@ -116,6 +116,9 @@ What it checks:
   warning, with the [`yanuget feeds`](cli.md#yanuget-feeds) command that deals
   with them. The database is only read; when there is none yet, or it cannot be
   opened, a note says so.
+- a feed with `prune_on_push` and retention limits gets a note: each push
+  deletes older versions right away, even while you preview the rules with
+  `interval_hours = 0`.
 
 A warning that applies to several feeds alike is given once, naming them, and
 the startup log gives the same warnings in the same words.
@@ -124,4 +127,6 @@ It prints `error:`, `warning:` and `note:` lines, then `configuration ok` (with
 the number of warnings, if there were any: `configuration ok, with 3
 warnings`), and
 exits `1` if there was any error — so it can run as `ExecStartPre=` in a
-systemd unit, or in the pipeline that deploys the file.
+systemd unit, or in the pipeline that deploys the file. A value that does not
+parse or validate stops the check at that first error, and it says so; fix it
+and run the check again until it ends with `configuration ok`.

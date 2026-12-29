@@ -803,4 +803,19 @@ async fn backup_and_the_restore_plan_count_versions_alike() {
     assert_eq!(plan.backup.packages, summary.manifest.packages);
     assert!(plan.lost.is_empty());
     assert!(plan.unreadable.is_none());
+
+    // `P3-7`: an entry added since, for a version the backup holds in
+    // another feed (a promotion), loses the entry and not the version.
+    put(&base, "/b/api/v2/package", build_nupkg("Beta", "1.0.0")).await;
+    put(&base, "/a/api/v2/package", build_nupkg("Gamma", "1.0.0")).await;
+    let plan = yanuget::backup::plan_restore(&two_feeds(), backups.path())
+        .await
+        .unwrap()
+        .expect("the live data is there");
+    let mut lost: Vec<String> = plan.lost.iter().map(ToString::to_string).collect();
+    lost.sort();
+    assert_eq!(
+        lost,
+        ["Beta 1.0.0 (b; the version stays in a)", "Gamma 1.0.0 (a)"]
+    );
 }

@@ -24,6 +24,7 @@ struct TestServer {
     client: reqwest::Client,
     shutdown: tokio::sync::oneshot::Sender<()>,
     serving: tokio::task::JoinHandle<()>,
+    db: Arc<SqliteDatabase>,
     _dir: tempfile::TempDir,
 }
 
@@ -33,17 +34,20 @@ impl TestServer {
     }
 
     /// Shut the server down and wait until it has, as an operator stops the
-    /// service before an offline command.
+    /// service before an offline command: the database is closed too, so
+    /// no pooled connection checkpoints into a file the test replaces next.
     async fn stop(self) {
         let Self {
             client,
             shutdown,
             serving,
+            db,
             ..
         } = self;
         drop(client);
         let _ = shutdown.send(());
         serving.await.unwrap();
+        db.close().await;
     }
 }
 
@@ -115,6 +119,7 @@ async fn spawn_feeds(customize: impl FnOnce(&mut Config)) -> TestServer {
             .unwrap(),
         shutdown,
         serving,
+        db,
         _dir: dir,
     }
 }
@@ -415,7 +420,7 @@ async fn a_renamed_feed_gets_its_versions_back() {
         text(&check)
     );
     assert!(
-        text(&check).contains("warning: feed \"old\" is not configured"),
+        text(&check).contains("warning: feed old is not configured"),
         "{}",
         text(&check)
     );
@@ -807,7 +812,9 @@ async fn restore_stops_while_the_data_lock_is_held() {
     assert!(!asked.status.success(), "{}", text(&asked));
     let said = text(&asked);
     assert!(
-        said.contains("It holds 2 package versions; 1 is not in the backup and will be lost:"),
+        said.contains(
+            "The data directory holds 2 package versions; 1 is not in the backup and will be lost:"
+        ),
         "{said}"
     );
     assert!(said.contains("  Backed.Up 2.0.0 (kept)\n"), "{said}");
@@ -880,8 +887,13 @@ async fn restore_replaces_a_database_it_cannot_read() {
         let asked = yanuget(&path, &["kept"], free, &["restore", &source, "--force"]).await;
         assert!(!asked.status.success(), "{what}: {}", text(&asked));
         let said = text(&asked);
+        // `T3-5`: the cause once, without SQLite's chain around it.
+        let cause = match what {
+            "garbage" => "(file is not a database);",
+            _ => "(no such table: feed_packages);",
+        };
         assert!(
-            said.contains("The live database could not be read ("),
+            said.contains(&format!("The live database could not be read {cause}")),
             "{what}: {said}"
         );
         assert!(said.contains("--yes"), "{what}: {said}");
@@ -895,6 +907,11 @@ async fn restore_replaces_a_database_it_cannot_read() {
         )
         .await;
         assert!(restored.status.success(), "{what}: {}", text(&restored));
+        assert!(
+            text(&restored).contains("(1 package version, "),
+            "{what}: {}",
+            text(&restored)
+        );
         let after = spawn_feeds(|c| {
             c.data_dir = path.clone();
             c.feeds = vec![feed("kept")];

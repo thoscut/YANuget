@@ -190,8 +190,9 @@ impl IntoResponse for Error {
 }
 
 /// Longest reason phrase sent; clients print it on one line. Room for the
-/// longest refused re-push (state, rule, a new version and a delete for good).
-pub(crate) const MAX_REASON: usize = 480;
+/// longest refused re-push (state, rule, a new version and a delete for
+/// good, whose command names the feed, id and version again).
+pub(crate) const MAX_REASON: usize = 640;
 
 /// `message` as an HTTP/1 reason phrase: printable ASCII only (a CR or LF
 /// could otherwise end the status line early), anything else replaced, and

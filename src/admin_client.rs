@@ -336,10 +336,12 @@ async fn failure(resp: reqwest::Response) -> String {
                 text.chars().take(200).collect()
             }
         });
-    if message.is_empty() {
-        status.to_string()
-    } else {
-        format!("{status}: {message}")
+    // A refused request says why in a sentence of its own: "400 Bad
+    // Request: invalid request:" in front of it was noise (`D3-9`).
+    match message.strip_prefix("invalid request: ") {
+        _ if message.is_empty() => status.to_string(),
+        Some(why) if status == StatusCode::BAD_REQUEST => why.to_string(),
+        _ => format!("{status}: {message}"),
     }
 }
 

@@ -188,10 +188,20 @@ Before it changes anything, `--force` lists them:
 
 ```text
 The target already holds data (/var/lib/yanuget/yanuget.db, /var/lib/yanuget/packages).
-It holds 4 package versions; 1 is not in the backup and will be lost:
+The backup is from 2026-12-29 13:21 UTC (2 h 5 min ago) and holds 3 package versions.
+Everything done since then is undone: pushes, approvals, pins, disabled and promoted versions, attached files.
+The data directory holds 4 package versions (5 feed entries); 2 feed entries are not in the backup and will be lost:
   Contoso.Utils 1.2.0 (dev)
+  Contoso.Utils 1.1.0 (stable; the version stays in dev)
 Replace it with the backup? [y/N]
 ```
+
+A version in two feeds is one package version and two feed entries, as
+`backup` counts them. An entry whose version the backup holds in another
+feed, such as a promotion since the backup, loses only that entry. A backup
+more than a week old is pointed out, and a live database that cannot be read
+is said so: it does not stop the restore, since replacing it is what a
+restore is for.
 
 It asks on a terminal; without one (a script, `docker run` without `-it`) it
 stops there, and `--yes` goes on without asking. Push a lost version again

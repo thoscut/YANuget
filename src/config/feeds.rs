@@ -392,7 +392,7 @@ impl Config {
                     Error::Config(why) => why,
                     other => other.to_string(),
                 };
-                Error::Config(format!("feed {:?}: {e}", f.name))
+                Error::Config(format!("feed {}: {e}", f.name))
             })?;
             // A feed that sets any push key of its own uses only those; otherwise
             // it falls back to the global keys.
@@ -466,7 +466,7 @@ impl Config {
             if let Some(target) = &f.promotes_to {
                 if !resolved.iter().any(|o| o.name == *target) {
                     return Err(Error::Config(format!(
-                        "feed {:?} promotes_to unknown feed {:?}",
+                        "feed {} promotes_to unknown feed {:?}",
                         f.name, target
                     )));
                 }
