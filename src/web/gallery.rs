@@ -141,6 +141,7 @@ pub(super) async fn gallery(
             popular: &popular,
             admin: state.feed.admin.is_enabled(),
             self_signed: state.config.tls_enabled && state.config.tls_cert_path.is_none(),
+            push_key: state.feed.auth.is_enabled(),
         },
     )))
 }

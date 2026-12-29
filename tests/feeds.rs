@@ -109,6 +109,42 @@ async fn the_root_names_the_feeds_instead_of_a_bare_404() {
     .await;
     assert_eq!(push.status(), reqwest::StatusCode::NOT_FOUND);
     assert!(push.text().await.unwrap().contains("no root feed"));
+
+    // `D2-8`: a browser at a wrong address gets the feeds, not a blank page;
+    // a script asking for JSON gets the hint.
+    let get = |path: &'static str, accept: &'static str| {
+        no_redirect()
+            .get(server.url(path))
+            .header("accept", accept)
+            .send()
+    };
+    let nope = get("/nope", "text/html").await.unwrap();
+    assert_eq!(nope.status(), reqwest::StatusCode::NOT_FOUND);
+    let page = nope.text().await.unwrap();
+    assert!(page.contains("Page not found"), "{page}");
+    assert!(
+        page.contains("<a class=\"feed\" href=\"/dev\">dev</a>"),
+        "{page}"
+    );
+    assert!(!page.contains("private"), "{page}");
+    let json = get("/nope", "application/json").await.unwrap();
+    assert_eq!(json.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(json.text().await.unwrap().contains("no root feed"));
+    // Under a feed's prefix as well.
+    let under = get("/stable/admin/", "text/html").await.unwrap();
+    assert_eq!(under.status(), reqwest::StatusCode::NOT_FOUND);
+    let page = under.text().await.unwrap();
+    assert!(page.contains("Page not found"), "{page}");
+    // A feed's address with a slash leads to the feed.
+    let slash = get("/stable/", "text/html").await.unwrap();
+    assert_eq!(slash.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(slash.headers()["location"], "/stable");
+    // `/docs/`, as `yanuget --help` names it, leads to a feed's docs.
+    let docs = get("/docs/", "text/html").await.unwrap();
+    assert_eq!(docs.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(docs.headers()["location"], "/dev/docs/");
+    let page = get("/docs/clients/", "text/html").await.unwrap();
+    assert_eq!(page.headers()["location"], "/dev/docs/clients/");
 }
 
 #[tokio::test]

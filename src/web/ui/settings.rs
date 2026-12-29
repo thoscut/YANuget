@@ -1,7 +1,7 @@
 //! The read-only settings page.
 
 use super::escape::escape_html;
-use super::format::{human_size, id_prefix_list, kv, kv_html};
+use super::format::{human_size, kv, kv_html, next_cleanup, retention_rules};
 use super::layout::{layout, Nav, VERSION};
 use crate::config::Config;
 use crate::nuget::UrlBuilder;
@@ -104,35 +104,13 @@ pub fn settings_page(urls: &UrlBuilder, config: &Config, feed: &crate::web::Feed
     }
     policy.push_str("</div>");
 
-    let r = &feed.retention;
-    let mut retention = String::from("<div class=\"kv wide\">");
-    retention.push_str(&kv("Retention", on_off(r.enabled)));
-    if r.enabled {
-        retention.push_str(&kv("Prune after each push", yes_no(r.prune_on_push)));
-        let sweep = if r.interval_hours > 0 {
-            format!("every {} h", r.interval_hours)
-        } else {
-            "off".to_string()
-        };
-        retention.push_str(&kv("Scheduled sweep", &sweep));
-        retention.push_str(&kv("Keep newest stable", &opt_count(r.keep_latest_stable)));
-        retention.push_str(&kv(
-            "Keep newest pre-release",
-            &opt_count(r.keep_latest_prerelease),
-        ));
-        retention.push_str(&kv(
-            "Max version age",
-            &match r.max_age_days {
-                Some(d) => format!("{d} days"),
-                None => "No limit".to_string(),
-            },
-        ));
-        retention.push_str(&kv(
-            "Ids never pruned",
-            &id_prefix_list(&r.exclude_id_prefixes),
-        ));
-    }
-    retention.push_str("</div>");
+    // The rules in the retention page's words, and when the scheduled
+    // cleanup runs next, which "every 24 h" alone does not say.
+    let next = next_cleanup(&feed.retention, feed.cleanup.next(), jiff::Timestamp::now());
+    let mut retention = retention_rules(
+        &feed.retention,
+        next.as_ref().map(|(when, _)| when.as_str()),
+    );
     if feed.admin.is_enabled() {
         let _ = write!(
             retention,
@@ -245,13 +223,6 @@ pub fn settings_page(urls: &UrlBuilder, config: &Config, feed: &crate::web::Feed
     )
 }
 
-fn opt_count(n: Option<usize>) -> String {
-    match n {
-        Some(n) => n.to_string(),
-        None => "No limit".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +247,37 @@ mod tests {
         let html = settings_page(&urls, &config, &feed);
         assert!(html.contains("https://feed.example.com"), "{html}");
         assert!(!html.contains("secret"), "{html}");
+    }
+
+    /// `D2-10`: the rules in the retention page's words, and when the
+    /// scheduled cleanup runs next.
+    #[test]
+    fn the_retention_rules_read_as_on_the_retention_page() {
+        let urls = UrlBuilder::new("https://host");
+        let config = crate::config::Config::default();
+        let mut feed = feed_ctx(None, None);
+        feed.retention.enabled = true;
+        feed.retention.interval_hours = 24;
+        feed.retention.keep_latest_stable = Some(1);
+        let at = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(90);
+        feed.cleanup.set_next(Some(at));
+        let html = settings_page(&urls, &config, &feed);
+        for row in [
+            "<b>Retention</b>On<",
+            "<b>Newest stable versions kept</b>1 per package<",
+            "<b>Maximum age</b>No limit<",
+            "<b>Cleanup after each push</b>Off<",
+        ] {
+            assert!(html.contains(row), "{row}: {html}");
+        }
+        let next = format!(
+            "<b>Scheduled cleanup</b>Every 24 h; the next at {} UTC (in ",
+            at.strftime("%Y-%m-%d %H:%M")
+        );
+        assert!(html.contains(&next), "{html}");
+        for old in ["sweep", "Prune"] {
+            assert!(!html.contains(old), "{old}: {html}");
+        }
     }
 
     #[test]
