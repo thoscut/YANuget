@@ -140,6 +140,8 @@ incompatibly at any version.
    *Released YYYY-MM-DD* with its schema version; and replace what still says
    *Unreleased* or *the next release* about work that ships now. Without
    this step the index was a release behind after both 0.9.0 and 0.10.0.
+   Move each review whose findings are all fixed and released into
+   `reviews/<date>.md`, so the file stays a work list.
 
 ## Tagging
 

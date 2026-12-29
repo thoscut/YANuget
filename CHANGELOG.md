@@ -44,6 +44,17 @@ or removed. Before the restart, check:
    and in a mirror alike.
 8. **Building from source** needs Rust 1.94.
 9. **Code that uses `yanuget` as a library**: see *Library* under *Changed*.
+10. **Stricter configuration.** `base_url` must be an absolute `http(s)://` URL
+    without query, fragment or credentials; `mirror.upstream` and
+    `mirror.proxy` must be `http(s)://`; `retention.max_age_days = 0` is an
+    error (it deleted every unpinned version). Run `yanuget config check`
+    before the restart.
+11. **`restore --force`** lists the versions the backup lacks and asks; a
+    script without a terminal needs `--yes`.
+12. **Answers and redirects.** A `429` names its cause in the status line, and
+    browsers get an HTML page; `Retry-After` is the time left, not the whole
+    window. The one-version admin actions redirect to
+    `…?done={action}&v={version}`: scripts compare the `Location` path only.
 
 ### Security
 
@@ -82,6 +93,21 @@ or removed. Before the restart, check:
 
 ### Fixed
 
+- The failed-sign-in lockout logged its line only when two failures raced; the
+  request that spends the budget logs it now, once, with the address.
+  (`T1-1`, `P1-2`)
+- The startup banner printed `/v3/index.json`, a `404` with `[[feeds]]`; it
+  lists each feed's service index (with `base_url`), and the root `404` names
+  them. (`T1-2`, `P1-4`)
+- The first-run page still showed `dotnet restore` and "API key"; it follows
+  the quick start, and a test keeps the two equal. (`L1-1`)
+- Startup errors about TLS files, the mirror client and the inbox read
+  "configuration error". (`T1-5`)
+- A port in use says which address and setting; the log has no colour codes
+  outside a terminal or with `NO_COLOR`. (`D1-7`, `L1-6`, `D1-8`)
+- Narrow screens: no overflow at 320 px, long ids break after dots, the
+  selected version has a visible mark. (`D1-1`, `D1-10`, `D1-11`)
+
 - `enable_web_ui = false` removed `/admin`, so nothing could be approved. (`T-2`)
 - A selection naming one version twice (`1.0`, `1.0.0`) failed with `404`. (`T-6`)
 - `yanuget admin` took any redirect for success. (`T-7`)
@@ -105,8 +131,38 @@ or removed. Before the restart, check:
 - yanuget-internalize: errors name their cause and the package, once.
   (`MNT-30`, `MNT-33`)
 
+### Added
+
+- *List again* for unlisted versions in the admin area and as
+  `yanuget admin relist`; a *Disabled* filter and badges on the dashboard; a
+  status notice after each admin action. (`D1-3` to `D1-5`)
+- `restore --force` lists what it takes away and asks (`--yes` to skip).
+  (`P1-7`)
+- `config check` and startup warn when one key holds two roles (admin and
+  push, admin and read, read and push), about `keep_latest_* = 0`, and once
+  about `prune_on_push` while previewing. (`T1-3`, `P1-1`, `T1-9`)
+- A warning, once, when an untrusted peer sends `X-Forwarded-*`. (`T1-6`)
+- Builds that are not from a release tag show their commit in `--version` and
+  the banner (`0.10.0+48e5910`). (`K1-10`)
+- The retention page says when the next cleanup runs. (`P1-6`)
+- Docs: a scratch-folder quick start with `Contoso.Hello` and a clean-up box,
+  plain HTTP for a try-out, Windows and `choco new`, two production variants,
+  testing a backup; a "Running YANuget?" issue template. (`L1-2` to `L1-5`,
+  `L1-7`, `L1-9`, `P1-8`, `K1-9`)
+
 ### Changed
 
+- A `409` offers deleting for good only where that works; push warnings say
+  where a pending version is approved and what a license flag means; the CLI
+  says "already approved" instead of a false success and names the feed.
+  (`P1-5`, `P1-10`, `P1-11`, `D1-12`)
+- Refused connections at `max_connections` log the first with its address and
+  then a count a minute; listener errors are logged again. (`T1-7`)
+- "Push key" across the UI and log; admin row buttons carry their version in
+  the accessible name. (`D1-9`, `D1-2`)
+- A short global key is reported once, not per feed. (`P1-9`)
+- CI: the macOS check is advisory, as hosted runners were often not acquired.
+  (`K1-2`)
 - A push answers `201` with an `X-NuGet-Warning` that `dotnet`, `nuget` and
   `choco` print when the version waits for approval, was flagged by the
   license policy, or `prune_on_push` removed older versions. (`P-2`)
@@ -154,6 +210,12 @@ or removed. Before the restart, check:
     `server::HTTP2_MAX_CONCURRENT_STREAMS`, `space::Share`, the `SpaceGuard`
     methods `check_with`, `share_pool` and `enforced`,
     `Reservation::counted_in` and `web::sweep_stale_uploads`.
+  - From the review of 2026-12-29: `indexing::IndexOptions::delete_for_good`,
+    `AdminFilter::Disabled`, new fields on `AdminPackageSummary`,
+    `AdminOverview` and `ui::GalleryView`, a lifetime on `ui::DashboardView`,
+    `admin_client::Action::Relist`; `config_check::short_key_roles` and
+    `with_article` are replaced by `startup_warnings`; new `VERSION`,
+    `backup::plan_restore`, `ratelimit::Spent`, `server::bind_error`.
   - `yanuget-pkg` (still 0.1.0) gains `nupkg::extracted_name` and
     `error::error_chain`; its `Error::Io` no longer prefixes `I/O error: `.
 

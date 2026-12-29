@@ -103,7 +103,7 @@ Out of scope for it, as for the server: findings that need the worker's push
 key or access to the worker host, and escapes from the virtualisation itself
 (QEMU, Hyper-V), which belong to those projects. The full threat model, with the
 worker as its own trust zone holding a push key for the intake feed only, comes
-with the tool's documentation (`INT-34` in [ROADMAP.md](ROADMAP.md)).
+with the tool's documentation (`INT-34` in [its plan](crates/yanuget-internalize/PLAN.md)).
 
 ## Running YANuget safely
 

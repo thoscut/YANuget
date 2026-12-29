@@ -449,28 +449,34 @@ pub fn tags_page(urls: &UrlBuilder, tags: &[TagCount], admin: bool) -> String {
 /// `docs/index.md`, which a test holds this to: build a package, add the
 /// feed, push, then use it from another project. A bare `dotnet restore`
 /// fails outside a project and, inside one, proves nothing about the push.
-const FIRST_RUN_STEPS: [(&str, &str, &str); 4] = [
+const FIRST_RUN_STEPS: [(&str, &str, &str); 5] = [
+    (
+        "Start in a fresh folder",
+        "start in a fresh folder",
+        "mkdir yanuget-try && cd yanuget-try\n\
+         dotnet new nugetconfig",
+    ),
     (
         "No package yet? Make one",
         "make a package",
-        "dotnet new classlib -n MyPackage\n\
-         dotnet pack MyPackage -o . -p:Version=1.0.0",
+        "dotnet new classlib -n Contoso.Hello\n\
+         dotnet pack Contoso.Hello -o . -p:Version=1.0.0",
     ),
     (
         "Add this feed",
         "add this feed",
-        "dotnet nuget add source {index} -n yanuget",
+        "dotnet nuget add source {index} -n yanuget --configfile nuget.config",
     ),
     (
         "Push the package",
         "push the package",
-        "dotnet nuget push MyPackage.1.0.0.nupkg --source yanuget --api-key <your-push-key>",
+        "dotnet nuget push Contoso.Hello.1.0.0.nupkg --source yanuget --api-key <your-push-key>",
     ),
     (
         "Use it from another project",
         "use it from another project",
         "dotnet new console -n UseIt && cd UseIt\n\
-         dotnet add package MyPackage --version 1.0.0 --source yanuget",
+         dotnet add package Contoso.Hello --version 1.0.0 --source yanuget",
     ),
 ];
 
@@ -1013,13 +1019,13 @@ mod tests {
         // Used from a project, which proves the push worked; a bare restore
         // outside one only fails.
         assert!(
-            text.contains("dotnet add package MyPackage --version 1.0.0"),
+            text.contains("dotnet add package Contoso.Hello --version 1.0.0"),
             "{html}"
         );
         assert!(!text.contains("dotnet restore"), "{html}");
         // Each step gets a copy button, which reads `innerText` — so the
         // command must be escaped exactly once or the clipboard gets entities.
-        assert_eq!(html.matches("class=\"copy\"").count(), 4, "{html}");
+        assert_eq!(html.matches("class=\"copy\"").count(), 5, "{html}");
         assert!(!html.contains("&amp;amp;"), "{html}");
         assert!(text.contains("cd UseIt\ndotnet add package"), "{html}");
         // Without the generated certificate, nothing about trusting one.
@@ -1055,9 +1061,7 @@ mod tests {
     #[test]
     fn the_first_run_panel_runs_the_documented_quick_start() {
         let index = include_str!("../../../docs/index.md");
-        let start = index
-            .find("# No package yet? Make one.")
-            .expect("quick-start block");
+        let start = index.find("mkdir yanuget-try").expect("quick-start block");
         let block = &index[start..];
         let block = &block[..block.find("```").expect("end of the block")];
         let documented: Vec<String> = block

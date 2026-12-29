@@ -190,7 +190,7 @@ mod tests {
         let html = gallery_page(&urls, &page_of(&[]), &view("", 0, 20));
         assert!(
             html.contains(
-                "<ol class=\"card steps\" role=\"list\"><li><h2>No package yet? Make one</h2>"
+                "<ol class=\"card steps\" role=\"list\"><li><h2>Start in a fresh folder</h2>"
             ),
             "{html}"
         );

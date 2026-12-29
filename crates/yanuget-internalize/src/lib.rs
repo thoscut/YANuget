@@ -1,5 +1,5 @@
 //! `yanuget-internalize`: internalizes Chocolatey packages into a YANuget
-//! feed. See ROADMAP.md ("Chocolatey internalizer") for the plan this crate
+//! feed. See PLAN.md next to this crate's manifest for the plan this crate
 //! follows; nothing here is released yet.
 //!
 //! The sandbox the package scripts run in sits behind [`sandbox::Sandbox`],
