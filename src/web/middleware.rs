@@ -4,6 +4,7 @@
 //! read-gated feeds and the gallery's HTML error pages.
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -201,9 +202,20 @@ pub(super) fn apply_global_layers(router: Router, layers: GlobalLayers) -> Route
     // Outermost: drop forwarding headers from peers that are not trusted
     // proxies, so nothing downstream can be steered by a spoofed value.
     router.layer(axum::middleware::from_fn_with_state(
-        layers.trusted_proxies,
+        ForwardFilter {
+            trusted: layers.trusted_proxies,
+            warned: Arc::new(AtomicBool::new(false)),
+        },
         filter_forwarded_headers,
     ))
+}
+
+/// The state of [`filter_forwarded_headers`].
+#[derive(Clone)]
+struct ForwardFilter {
+    trusted: Arc<TrustedProxies>,
+    /// Whether the warning about ignored forwarding headers was logged.
+    warned: Arc<AtomicBool>,
 }
 
 /// Strip `X-Forwarded-*`/`X-Real-IP`/`Forwarded` unless the connection peer is a
@@ -213,8 +225,15 @@ pub(super) fn apply_global_layers(router: Router, layers: GlobalLayers) -> Route
 /// `into_make_service_with_connect_info`) has no peer to vouch for it, so its
 /// forwarding headers are dropped too — failing closed rather than trusting an
 /// unknown sender.
+///
+/// A reverse proxy that `trusted_proxies` does not list is a quiet failure:
+/// every client behind it shares one rate limit and one failed sign-in budget,
+/// so one CI job with an old key locks everyone out. So the first request from
+/// a known peer whose `X-Forwarded-For`, `-Proto` or `-Host` is dropped logs a
+/// warning, once per process, and every such request is marked
+/// [`proxy::ForwardingIgnored`] for the lockout's log line.
 async fn filter_forwarded_headers(
-    State(trusted): State<Arc<TrustedProxies>>,
+    State(filter): State<ForwardFilter>,
     mut req: Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -222,11 +241,27 @@ async fn filter_forwarded_headers(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let trust = peer.is_some_and(|ip| trusted.trusts(ip));
+    let trust = peer.is_some_and(|ip| filter.trusted.trusts(ip));
     if !trust {
         let headers = req.headers_mut();
+        let proxied = proxy::PROXY_SET_HEADERS
+            .iter()
+            .any(|name| headers.contains_key(*name));
         for name in proxy::FORWARDED_HEADERS {
             headers.remove(name);
+        }
+        if let Some(peer) = peer.filter(|_| proxied) {
+            req.extensions_mut().insert(proxy::ForwardingIgnored);
+            if !filter.warned.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "requests from {} carry X-Forwarded-* headers, but trusted_proxies \
+                     does not list that address, so they are ignored: if it is a reverse \
+                     proxy, all its clients share one rate limit and sign-in budget, and \
+                     URLs are built from its Host. List it in trusted_proxies if it is \
+                     yours. (Logged once.)",
+                    peer.to_canonical()
+                );
+            }
         }
     }
     adopt_authority_as_host(&mut req);

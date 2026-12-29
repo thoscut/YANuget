@@ -41,7 +41,7 @@ pub use gallery::{
     feeds_index_page, gallery_page, tags_page, GalleryView, MAX_CLOUD_TAGS, MAX_PAGE_SIZE,
 };
 pub(in crate::web) use layout::FONT_URL;
-pub use layout::{error_page, CSP};
+pub use layout::{error_page, throttled_page, CSP};
 pub use package::{detail_page, Detail};
 pub use settings::settings_page;
 pub use stats::stats_page;

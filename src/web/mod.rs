@@ -38,6 +38,7 @@ mod ui;
 
 pub use hosted::sweep_expired_uploads;
 pub use state::{sweep_stale_uploads, AppState, FeedContext, FeedCounters, FeedMeta};
+pub(crate) use ui::throttled_page;
 
 use axum::response::Html;
 use axum::routing::{delete, get, head, post, put};

@@ -239,10 +239,46 @@ async fn failed_authentication_has_its_own_small_budget() {
         delete("guess").await.unwrap().status(),
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(
-        delete(API_KEY).await.unwrap().status(),
-        StatusCode::TOO_MANY_REQUESTS
+    let locked = delete(API_KEY).await.unwrap();
+    assert_eq!(locked.status(), StatusCode::TOO_MANY_REQUESTS);
+    // `P1-3`: NuGet prints only the status line, and "Too Many Requests"
+    // reads as load. The reason says what happened, and that the right key
+    // is refused too. `T1-1`: `Retry-After` is what is left of the window.
+    let reason = locked
+        .extensions()
+        .get::<hyper::ext::ReasonPhrase>()
+        .map(|r| String::from_utf8_lossy(r.as_bytes()).into_owned())
+        .expect("a reason phrase");
+    assert!(reason.starts_with("too many failed sign-ins"), "{reason}");
+    assert!(reason.contains("a correct one included"), "{reason}");
+    let retry: u64 = locked.headers()["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&retry), "{retry}");
+    let body: serde_json::Value = locked.json().await.unwrap();
+    let message = body["error"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("refused for the next {retry} s")),
+        "{message}"
     );
+    // A browser gets a page that says so, not raw JSON.
+    let page = server
+        .client
+        .get(server.url("/admin"))
+        .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+        .basic_auth("admin", Some("guess"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(page.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .starts_with("text/html"));
+    let page = page.text().await.unwrap();
+    assert!(page.contains("the right one included"), "{page}");
     // Requests without credentials are not guesses and are not refused.
     let open = server
         .client

@@ -124,7 +124,11 @@ volume, raise the limit or disable it and rely on a reverse proxy.
 Failed authentication has a separate, much smaller budget: a `401` to a
 request that carried a credential (`X-NuGet-ApiKey` or `Authorization`) counts
 against `max_failed_auth`, and once that is spent the client's credentialed
-requests are answered `429` until the window rolls over. A `403` to a file or
+requests are answered `429` until the window rolls over, with `Retry-After`
+set to the time left and a reason that says a correct key is refused too (a
+browser gets a page saying the same). The request that spends the budget logs
+`client locked out after too many failed sign-ins` with the address, once per
+lockout. A `403` to a file or
 upload request that offered an admin key (Basic password or
 `X-YANuget-Admin-Key`) that is no feed's counts as a failed authentication
 too. Behind a reverse proxy that asks for a Basic login of its own and passes
@@ -705,7 +709,13 @@ Logging uses `tracing`. Control verbosity with `RUST_LOG`, e.g.:
 RUST_LOG=info,yanuget=debug,tower_http=debug ./yanuget
 ```
 
-The default is `info`.
+The default is `info`. The log is coloured only on a terminal, and not when
+`NO_COLOR` is set; written to a file, a pipe or the journal it is plain text.
+
+At the connection limit (`max_connections`), the first refused connection
+logs a warning with the client's address; further refusals are summed up in
+one line a minute while they last. Errors of the listening socket itself, such
+as running out of file descriptors (`ulimit -n`), are logged the same way.
 
 ## TLS
 
@@ -825,4 +835,6 @@ The forwarding headers above are only honoured if this proxy's address is
 covered by `trusted_proxies`, which is empty by default. List the proxy's
 address (`127.0.0.1` for one on the same host), or `private` if it reaches
 YANuget over a private network that no untrusted client shares. Setting
-`base_url` as well pins the generated URLs regardless of any header.
+`base_url` as well pins the generated URLs regardless of any header. Until the
+proxy is listed, the first request it forwards logs a warning, once, that
+`X-Forwarded-*` headers from its address are ignored.

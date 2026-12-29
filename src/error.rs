@@ -194,7 +194,7 @@ const MAX_REASON: usize = 400;
 /// `message` as an HTTP/1 reason phrase: printable ASCII only (a CR or LF
 /// could otherwise end the status line early), anything else replaced, and
 /// cut to [`MAX_REASON`].
-fn reason_phrase(message: &str) -> Option<hyper::ext::ReasonPhrase> {
+pub(crate) fn reason_phrase(message: &str) -> Option<hyper::ext::ReasonPhrase> {
     let mut text: String = message
         .chars()
         .map(|c| match c {
