@@ -473,7 +473,7 @@ pub(super) async fn gated_feed_headers(request: Request, next: axum::middleware:
 
 /// Whether the request asked for JSON and not for HTML. Browsers put
 /// `text/html` in every navigation's and form post's `Accept`.
-fn wants_json_only(headers: &axum::http::HeaderMap) -> bool {
+pub(super) fn wants_json_only(headers: &axum::http::HeaderMap) -> bool {
     let accept = headers
         .get_all(header::ACCEPT)
         .iter()

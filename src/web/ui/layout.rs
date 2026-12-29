@@ -87,9 +87,12 @@ h2{margin:0 0 10px;font-size:19px;font-weight:750}\
 .bar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px;margin:0 0 16px}\
 .bar h1{margin:0}\
 .sort{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:15px;color:var(--pencil)}\
-.seg{display:inline-flex;border:2px solid var(--ink);border-radius:6px;overflow:hidden;background:var(--stock);color:var(--ink)}\
-.seg a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;font-weight:700;text-decoration:none}\
+.seg{display:inline-flex;max-width:100%;border:2px solid var(--ink);border-radius:6px;background:var(--stock);color:var(--ink)}\
+.seg a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;font-weight:700;text-decoration:none;white-space:nowrap}\
+.seg a:first-child{border-radius:4px 0 0 4px}.seg a:last-child{border-radius:0 4px 4px 0}\
 .seg a+a{border-left:2px solid var(--ink)}\
+@media(max-width:560px){.seg{display:flex;flex-wrap:wrap;gap:6px;border:0;background:none}\
+.seg a,.seg a+a{border:2px solid var(--ink);border-radius:6px;background:var(--stock)}}\
 .seg a[aria-current]{background:var(--ink);color:var(--stock)}\
 .seg a:focus-visible{outline-offset:-6px}\
 .seg a[aria-current]:focus-visible{outline-color:var(--stock)}\
@@ -158,6 +161,7 @@ pre{margin:8px 0 0;padding:12px 14px;overflow:auto;background:var(--code);border
 code{font-family:'Cascadia Mono','Cascadia Code',Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.93em}\
 pre code{font-size:inherit}\
 .install pre,.steps pre{white-space:pre-wrap;overflow-wrap:break-word}\
+.steps .ln{display:inline-block;width:100%;padding-left:2ch;text-indent:-2ch}\
 .install .primary pre{background:var(--stock);border:2px solid var(--ink)}\
 .nw{white-space:nowrap}\
 .unit{display:none}\
@@ -194,7 +198,7 @@ border:3px solid var(--ink);border-radius:14px;overflow:hidden}\
 @media(max-width:760px){.lists{grid-template-columns:1fr;gap:28px}}\
 .rank{list-style:none;margin:0;padding:0;border-top:2px solid var(--ink)}\
 .rank li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;padding:9px 0;border-bottom:1px solid var(--rule)}\
-.rank li>a,.rank .id{font-weight:600;text-decoration:none;overflow-wrap:anywhere}\
+.rank li>a,.rank .id{font-weight:600;text-decoration:none;overflow-wrap:anywhere}.rank a.feed{text-decoration:underline}\
 .pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:24px 0 0}\
 .btn{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 16px;background:var(--stock);\
 border:2px solid var(--ink);border-radius:6px;font-weight:700;text-decoration:none}\
@@ -217,7 +221,7 @@ width:40px;height:40px;border-radius:6px;background:var(--hivis);color:var(--onh
 .steps h2{align-self:center;margin:0;font-size:18px}\
 .empty{max-width:62ch;padding:16px 0 40px}\
 .empty h1.title{font-size:36px}\
-.scroll{overflow-x:auto}\
+.scroll{overflow-x:auto}.plan .id{overflow-wrap:anywhere}\
 .atbl{width:100%;border-collapse:collapse;border-top:2px solid var(--ink)}\
 .atbl th,.atbl td{padding:10px 14px 10px 0;border-bottom:1px solid var(--rule);text-align:left;font-size:15px;vertical-align:middle}\
 .atbl th{color:var(--pencil);font-size:14px;font-weight:600}\
@@ -243,7 +247,7 @@ background:var(--stock);border:2px solid var(--ink);border-radius:10px}\
 padding:12px 0;border-bottom:1px solid var(--rule)}\
 .vers td{padding:0;border:0}.vers td:last-child{grid-column:2/-1}.vers .unit{display:inline}\
 .plan thead{display:none}.plan tbody tr{display:block;padding:10px 0;border-bottom:1px solid var(--rule)}\
-.plan td{display:inline;padding:0 10px 0 0;border:0}.plan td:nth-child(4){display:block;padding:2px 0}\
+.plan td{display:inline;padding:0 10px 0 0;border:0}.plan td:first-child,.plan td:nth-child(4){display:block;padding:2px 0}\
 .bulk .to{flex-basis:100%;padding-left:0;border-left:0}.bulk .danger{margin-left:0}}\
 .title+.card{margin-top:22px}\
 .bulk .danger{margin-left:auto}\
@@ -282,9 +286,14 @@ focusable=\"false\"><rect class=\"tape\" x=\"10\" y=\"1.5\" width=\"6\" height=\
 /// attribute is read off the button that submitted first, because the admin
 /// page's selection form has a Delete button beside harmless ones.
 ///
-/// The rest is the admin selection: a "select every version" box (hidden
-/// without JavaScript, where it could do nothing), and a note instead of a
-/// round trip when an action is chosen with nothing selected.
+/// Then the admin selection: a "select every version" box (hidden without
+/// JavaScript, where it could do nothing), and a note instead of a round trip
+/// when an action is chosen with nothing selected.
+///
+/// Last, the notice after an admin action (`id="done"`): the focus moves to
+/// it, so a screen reader reads it out (a live region stays silent about
+/// what is there on load), and the query that asked for it leaves the
+/// address, so a reload or the Back button does not repeat it.
 pub(super) const COPY_SCRIPT_BODY: &str = "if(navigator.clipboard)\
 document.querySelectorAll('.copy').forEach(function(b){b.hidden=false});\
 document.querySelectorAll('.all').forEach(function(a){a.hidden=false});\
@@ -303,7 +312,9 @@ var f=e.target,s=e.submitter;\
 if(f.id==='bulk'&&!document.querySelector('input[name=v]:checked')){e.preventDefault();\
 var n=document.getElementById('bulk-note');if(n)n.textContent='Select at least one version first.';return}\
 var m=(s&&s.getAttribute('data-confirm'))||(f.getAttribute&&f.getAttribute('data-confirm'));\
-if(m&&!confirm(m))e.preventDefault()});";
+if(m&&!confirm(m))e.preventDefault()});\
+var d=document.getElementById('done');\
+if(d){d.focus();history.replaceState(null,'',location.pathname)}";
 
 /// The `Content-Security-Policy` served with every gallery/admin page.
 ///
@@ -638,6 +649,32 @@ mod tests {
         assert!(STYLE.contains(".muted code{overflow-wrap:anywhere}"));
         assert!(STYLE.contains(
             ".versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--ink)}"
+        ));
+    }
+
+    /// `D2-1`: a filter's segments wrap on a narrow screen instead of being
+    /// cut off (at 320 px "Disabled (n)" lost its count), and none breaks
+    /// inside its label. `D2-2`: a long id in the retention plan wraps, and
+    /// the version stands below it. `D2-3`, `D2-5`: the notice after an
+    /// admin action takes the focus and leaves the address.
+    #[test]
+    fn filters_wrap_on_narrow_screens_and_notices_take_the_focus() {
+        let seg = STYLE
+            .split(".seg{")
+            .nth(1)
+            .and_then(|rule| rule.split('}').next())
+            .expect("a .seg rule");
+        assert!(!seg.contains("overflow"), "{seg}");
+        assert!(STYLE.contains("text-decoration:none;white-space:nowrap}"));
+        assert!(STYLE.contains(
+            "@media(max-width:560px){.seg{display:flex;flex-wrap:wrap;gap:6px;border:0;\
+             background:none}"
+        ));
+        assert!(STYLE.contains(".plan .id{overflow-wrap:anywhere}"));
+        assert!(STYLE.contains(".plan td:first-child,.plan td:nth-child(4){display:block"));
+        assert!(COPY_SCRIPT_BODY.ends_with(
+            "var d=document.getElementById('done');\
+             if(d){d.focus();history.replaceState(null,'',location.pathname)}"
         ));
     }
 

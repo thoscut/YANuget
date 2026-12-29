@@ -67,7 +67,8 @@ For production, use a real certificate or a reverse proxy
 
 ```bash
 # A scratch directory whose own nuget.config gets the feed, not your user-wide one
-mkdir yanuget-try && cd yanuget-try
+mkdir yanuget-try
+cd yanuget-try
 dotnet new nugetconfig
 
 # No package yet? Make one.
@@ -79,7 +80,8 @@ dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget --config
 dotnet nuget push Contoso.Hello.1.0.0.nupkg --source yanuget --api-key change-me
 
 # Use it from another project
-dotnet new console -n UseIt && cd UseIt
+dotnet new console -n UseIt
+cd UseIt
 dotnet add package Contoso.Hello --version 1.0.0 --source yanuget
 ```
 

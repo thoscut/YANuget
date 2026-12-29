@@ -283,7 +283,8 @@ pub(super) async fn admin_overview(
                     COALESCE(SUM(fp.pending), 0) AS pending, \
                     COALESCE(SUM(fp.flagged), 0) AS flagged, \
                     COALESCE(SUM(fp.enabled = 0), 0) AS disabled, \
-                    COALESCE(SUM(fp.pinned), 0) AS pinned \
+                    COALESCE(SUM(fp.pinned), 0) AS pinned, \
+                    COALESCE(SUM(fp.listed = 0), 0) AS unlisted \
              FROM feed_packages fp JOIN packages p \
                ON p.lower_id = fp.lower_id AND p.normalized_version = fp.normalized_version \
              WHERE fp.feed = ?1 \
@@ -295,14 +296,15 @@ pub(super) async fn admin_overview(
                     COALESCE(SUM(disabled > 0), 0) AS total_disabled \
              FROM per_id \
          ), page AS ( \
-             SELECT id, lower_id, versions, pending, flagged, disabled, pinned FROM per_id \
+             SELECT id, lower_id, versions, pending, flagged, disabled, pinned, unlisted \
+             FROM per_id \
              WHERE ?2 = 'all' OR (?2 = 'pending' AND pending > 0) \
                 OR (?2 = 'flagged' AND flagged > 0) OR (?2 = 'disabled' AND disabled > 0) \
              ORDER BY pending > 0 DESC, flagged > 0 DESC, lower_id ASC LIMIT ?3 OFFSET ?4 \
          ) \
          SELECT totals.total, totals.total_pending, totals.total_flagged, \
                 totals.total_disabled, page.id, page.versions, page.pending, page.flagged, \
-                page.disabled, page.pinned \
+                page.disabled, page.pinned, page.unlisted \
          FROM totals LEFT JOIN page ON 1 \
          ORDER BY page.pending > 0 DESC, page.flagged > 0 DESC, page.lower_id ASC",
     )
@@ -327,6 +329,7 @@ pub(super) async fn admin_overview(
             flagged: r.try_get("flagged")?,
             disabled: r.try_get("disabled")?,
             pinned: r.try_get("pinned")?,
+            unlisted: r.try_get("unlisted")?,
         });
     }
     Ok(AdminOverview {
@@ -720,6 +723,7 @@ mod tests {
             flagged,
             disabled,
             pinned: 0,
+            unlisted: 0,
         };
         assert_eq!(
             all.packages,
@@ -755,6 +759,17 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pinned.packages[2].pinned, 1);
+        // `D2-7`: and what a client's delete unlisted.
+        assert!(db
+            .set_listed(FEED, "beta", &NuGetVersion::parse("2.0.0").unwrap(), false)
+            .await
+            .unwrap());
+        let unlisted = db
+            .admin_overview(FEED, AdminFilter::All, 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(unlisted.packages[2].unlisted, 1);
+        assert_eq!(unlisted.packages[3].unlisted, 0);
 
         let ids = |o: &AdminOverview| o.packages.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
         let pending = db

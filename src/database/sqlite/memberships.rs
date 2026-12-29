@@ -258,6 +258,10 @@ pub(super) async fn update_memberships(
             "UPDATE feed_packages SET pending = ?4 WHERE feed = ?1 AND lower_id = ?2 AND normalized_version = ?3",
             0,
         ),
+        MembershipChange::Listed(on) => (
+            "UPDATE feed_packages SET listed = ?4, listing_set = 1 WHERE feed = ?1 AND lower_id = ?2 AND normalized_version = ?3",
+            i64::from(on),
+        ),
     };
     // Dropping the transaction without committing rolls it back, so an
     // early return below leaves every row as it was.

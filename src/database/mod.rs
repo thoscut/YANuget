@@ -319,6 +319,8 @@ pub enum MembershipChange {
     Pinned(bool),
     /// Clear the pending flag.
     Approve,
+    /// Set the listed flag by hand, as [`PackageDatabase::set_listed`] does.
+    Listed(bool),
 }
 
 /// Which packages the admin dashboard lists.
@@ -369,6 +371,9 @@ pub struct AdminPackageSummary {
     pub flagged: i64,
     pub disabled: i64,
     pub pinned: i64,
+    /// Versions a client's delete unlisted: still restorable by exact
+    /// version, but not in search.
+    pub unlisted: i64,
 }
 
 /// A page of the admin dashboard, and how many packages each filter has.

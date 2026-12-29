@@ -31,6 +31,9 @@ pub struct GalleryView<'a> {
     /// Whether the server uses its generated self-signed certificate, which
     /// clients must trust first: the first-run panel says so.
     pub self_signed: bool,
+    /// Whether pushes take a key; without one the first-run panel says that
+    /// any value works, and that anyone can push.
+    pub push_key: bool,
 }
 
 impl GalleryView<'_> {
@@ -245,7 +248,7 @@ pub fn gallery_page(
                 escape_html(query),
             )
         } else {
-            first_run_panel(urls, view.self_signed)
+            first_run_panel(urls, view.self_signed, view.push_key)
         }
     } else {
         let mut rows = String::new();
@@ -449,11 +452,14 @@ pub fn tags_page(urls: &UrlBuilder, tags: &[TagCount], admin: bool) -> String {
 /// `docs/index.md`, which a test holds this to: build a package, add the
 /// feed, push, then use it from another project. A bare `dotnet restore`
 /// fails outside a project and, inside one, proves nothing about the push.
+/// One command a line, without `&&`, which Windows PowerShell 5.1 cannot
+/// parse.
 const FIRST_RUN_STEPS: [(&str, &str, &str); 5] = [
     (
         "Start in a fresh folder",
         "start in a fresh folder",
-        "mkdir yanuget-try && cd yanuget-try\n\
+        "mkdir yanuget-try\n\
+         cd yanuget-try\n\
          dotnet new nugetconfig",
     ),
     (
@@ -475,7 +481,8 @@ const FIRST_RUN_STEPS: [(&str, &str, &str); 5] = [
     (
         "Use it from another project",
         "use it from another project",
-        "dotnet new console -n UseIt && cd UseIt\n\
+        "dotnet new console -n UseIt\n\
+         cd UseIt\n\
          dotnet add package Contoso.Hello --version 1.0.0 --source yanuget",
     ),
 ];
@@ -488,8 +495,11 @@ const FIRST_RUN_STEPS: [(&str, &str, &str); 5] = [
 /// moment is not an apology for being empty — it is the URL to point a client
 /// at, which they would otherwise have to go and find. With the generated
 /// certificate, it also says that clients refuse the server until it is
-/// trusted, which is the first thing that goes wrong otherwise.
-fn first_run_panel(urls: &UrlBuilder, self_signed: bool) -> String {
+/// trusted, which is the first thing that goes wrong otherwise; over plain
+/// HTTP, that recent .NET SDKs refuse the source until it is marked as
+/// allowed (`NU1302`). Without a push key it says so, rather than send
+/// people looking for a key that does not exist.
+fn first_run_panel(urls: &UrlBuilder, self_signed: bool, push_key: bool) -> String {
     // Assembled raw and escaped once at output, like `render_install`: escaping
     // twice would put a literal `&amp;` on the clipboard.
     let idx = urls.service_index();
@@ -502,8 +512,13 @@ fn first_run_panel(urls: &UrlBuilder, self_signed: bool) -> String {
     for (label, what, cmd) in FIRST_RUN_STEPS {
         let cmd = cmd.replace("{index}", &idx);
         // Line by line: a step of two commands keeps its line break, which a
-        // `nowrap` option span would otherwise swallow.
-        let lines: Vec<String> = cmd.lines().map(command_html).collect();
+        // `nowrap` option span would otherwise swallow. Each line is a box of
+        // its own, so a command that wraps on a narrow screen is indented
+        // under its first line and the next command stands out.
+        let lines: Vec<String> = cmd
+            .lines()
+            .map(|line| format!("<span class=\"ln\">{}</span>", command_html(line)))
+            .collect();
         let _ = write!(
             snippets,
             "<li><h2>{label}</h2><div class=\"snip\">\
@@ -521,16 +536,31 @@ fn first_run_panel(urls: &UrlBuilder, self_signed: bool) -> String {
              <a href=\"{}\">Trusting the default certificate</a> shows.</p>",
             escape_html(&urls.app("/docs/clients/#trusting-the-default-certificate")),
         )
+    } else if idx.starts_with("http://") {
+        format!(
+            "<p class=\"notice\">This feed is served over plain HTTP. Recent .NET SDKs refuse \
+             such a source (<code>NU1302</code>) until it is marked as allowed: after step 3, \
+             add <code>allowInsecureConnections=\"true\"</code> to the <code>yanuget</code> \
+             source in <code>nuget.config</code>, as \
+             <a href=\"{}\">Plain HTTP for a local try-out</a> shows.</p>",
+            escape_html(&urls.app("/docs/clients/#plain-http-for-a-local-try-out")),
+        )
     } else {
         String::new()
+    };
+    let key = if push_key {
+        "<code>&lt;your-push-key&gt;</code> is the key the server was started with \
+         (<code>YANUGET_API_KEY</code>)."
+    } else {
+        "This server has no push key: any value works for <code>--api-key</code>, and \
+         anyone who reaches it can push. Set <code>YANUGET_API_KEY</code> to require one."
     };
 
     format!(
         "<div class=\"hero\"><h1>Your feed is live</h1>\
          <p>Nothing published to it yet. These commands change that.</p></div>{cert}\
          <ol class=\"card steps\" role=\"list\">{snippets}</ol>\
-         <p class=\"muted\"><code>&lt;your-push-key&gt;</code> is the key the server was \
-         started with (<code>YANUGET_API_KEY</code>). Using Chocolatey, <code>nuget.exe</code> \
+         <p class=\"muted\">{key} Using Chocolatey, <code>nuget.exe</code> \
          or Visual Studio? The same service-index URL works for all of them \u{2014} see \
          <a href=\"{docs}\">the documentation</a>.</p>",
         docs = escape_html(&urls.app("/docs/")),
@@ -676,12 +706,36 @@ pub(super) fn pager(paging: &Paging, shown: i64, total: i64) -> String {
 /// its users already have its address; `some_hidden` adds one line saying
 /// such feeds exist, without naming or counting them.
 pub fn feeds_index_page(feeds: &[(String, String)], some_hidden: bool) -> String {
-    let urls = UrlBuilder::new("");
+    let body = format!(
+        "<h1 class=\"title\">Feeds</h1>\
+         <p class=\"muted\">This server hosts several NuGet feeds. Pick one:</p>{}",
+        feed_list(feeds, some_hidden)
+    );
+    root_page("Feeds \u{2014} YANuget", &body)
+}
+
+/// What the multi-feed root answers a browser for an address that is no
+/// page: the feeds, rather than the blank page of a bare 404. The root is
+/// not a feed, so the usual error page, with its search box and feed links,
+/// has nothing to offer here.
+pub fn root_not_found_page(feeds: &[(String, String)], some_hidden: bool) -> String {
+    let body = format!(
+        "<div class=\"empty\"><h1 class=\"title\">Page not found</h1>\
+         <p>This server hosts several NuGet feeds, and each has its pages under its own \
+         name. Pick one:</p></div>{}",
+        feed_list(feeds, some_hidden)
+    );
+    root_page("Page not found \u{2014} YANuget", &body)
+}
+
+/// The feeds of the root pages, each name a link to the feed's gallery, and
+/// underlined as one: beside the service-index link it read as plain text.
+fn feed_list(feeds: &[(String, String)], some_hidden: bool) -> String {
     let mut list = String::from("<ul class=\"rank\">");
     for (name, prefix) in feeds {
         let _ = write!(
             list,
-            "<li><a href=\"{prefix}\">{name}</a> \
+            "<li><a class=\"feed\" href=\"{prefix}\">{name}</a> \
              <span class=\"muted\"><a href=\"{prefix}/v3/index.json\">service index</a></span></li>",
             prefix = escape_html(prefix),
             name = escape_html(name),
@@ -694,17 +748,16 @@ pub fn feeds_index_page(feeds: &[(String, String)], some_hidden: bool) -> String
     } else {
         ""
     };
-    let body = format!(
-        "<h1 class=\"title\">Feeds</h1>\
-         <p class=\"muted\">This server hosts several NuGet feeds. Pick one:</p>\
-         <div class=\"card\">{list}</div>{hidden}"
-    );
+    format!("<div class=\"card\">{list}</div>{hidden}")
+}
+
+fn root_page(title: &str, body: &str) -> String {
     layout_with_chrome(
-        &urls,
-        "Feeds \u{2014} YANuget",
+        &UrlBuilder::new(""),
+        title,
         "",
         Nav::default(),
-        &body,
+        body,
         Chrome::Root,
         "",
     )
@@ -1047,6 +1100,60 @@ mod tests {
             "{self_signed}"
         );
 
+        // `D2-6`, `L2-2`: over plain HTTP, the step that marks the source as
+        // allowed, or recent SDKs stop with `NU1302`; not over HTTPS.
+        assert!(!html.contains("NU1302"), "{html}");
+        let plain = gallery_page(
+            &UrlBuilder::new("http://localhost:5000"),
+            &page_of(&[]),
+            &view("", 0, 20),
+        );
+        assert!(
+            plain.contains("Recent .NET SDKs refuse such a source (<code>NU1302</code>)"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains("<code>allowInsecureConnections=\"true\"</code>"),
+            "{plain}"
+        );
+        assert!(
+            plain.contains(
+                "<a href=\"/docs/clients/#plain-http-for-a-local-try-out\">Plain HTTP for a \
+                 local try-out</a>"
+            ),
+            "{plain}"
+        );
+        // Without a push key, no talk of the key it was started with.
+        assert!(html.contains("This server has no push key"), "{html}");
+        assert!(
+            !html.contains("is the key the server was started with"),
+            "{html}"
+        );
+        let keyed = gallery_page(
+            &urls,
+            &page_of(&[]),
+            &GalleryView {
+                push_key: true,
+                ..view("", 0, 20)
+            },
+        );
+        assert!(
+            keyed.contains("is the key the server was started with"),
+            "{keyed}"
+        );
+        assert!(!keyed.contains("no push key"), "{keyed}");
+        // One command a line, each a box of its own for the hanging indent.
+        assert!(
+            html.contains(
+                "<span class=\"ln\">mkdir yanuget-try</span>\n<span class=\"ln\">cd yanuget-try</span>"
+            ),
+            "{html}"
+        );
+        // `L2-1`: Windows PowerShell 5.1 cannot parse `&&`.
+        assert!(FIRST_RUN_STEPS
+            .iter()
+            .all(|(_, _, cmd)| !cmd.contains("&&")));
+
         // A search that finds nothing is a different situation and must not be
         // answered with onboarding instructions.
         let no_match = gallery_page(&urls, &page_of(&[]), &view("zzz", 0, 20));
@@ -1273,9 +1380,18 @@ mod tests {
             ],
             false,
         );
-        assert!(html.contains("href=\"/stable\""));
+        assert!(html.contains("<a class=\"feed\" href=\"/stable\">stable</a>"));
         assert!(html.contains("/dev/v3/index.json"));
         assert!(!html.contains("require credentials"));
         assert!(feeds_index_page(&[], true).contains("require credentials"));
+        // `D2-8`: a wrong address at the root offers the feeds too.
+        let missing = root_not_found_page(&[("dev".into(), "/dev".into())], true);
+        assert!(
+            missing.contains("<h1 class=\"title\">Page not found</h1>"),
+            "{missing}"
+        );
+        assert!(missing.contains("href=\"/dev\""), "{missing}");
+        assert!(missing.contains("require credentials"), "{missing}");
+        assert!(!missing.contains("Search packages"), "{missing}");
     }
 }

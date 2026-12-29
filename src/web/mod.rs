@@ -83,7 +83,8 @@ pub fn build_app(states: Vec<AppState>) -> Router {
             .filter(|s| !s.feed.read_auth.is_enabled())
             .map(|s| (s.feed.name.clone(), s.feed.prefix.clone()))
             .collect();
-        let html = ui::feeds_index_page(&index, index.len() < states.len());
+        let some_hidden = index.len() < states.len();
+        let html = ui::feeds_index_page(&index, some_hidden);
         top = top.route(
             "/",
             get(move || {
@@ -108,6 +109,28 @@ pub fn build_app(states: Vec<AppState>) -> Router {
             .route("/v3/index.json", get(not_here.clone()))
             .route("/api/v2/package", put(not_here.clone()))
             .route("/api/v2/package/", put(not_here));
+        // `/docs/` is what `yanuget --help` names; the documentation is the
+        // same in every feed, so the root sends it to the first listed feed
+        // that has it.
+        if let Some(docs) = states
+            .iter()
+            .find(|s| !s.feed.read_auth.is_enabled() && s.config.enable_web_ui)
+            .map(|s| format!("{}/docs/", s.feed.prefix))
+        {
+            let to_docs = move |path: Option<axum::extract::Path<String>>| {
+                let target = format!("{docs}{}", path.map(|p| p.0).unwrap_or_default());
+                async move { axum::response::Redirect::temporary(&target) }
+            };
+            top = top
+                .route("/docs", get(to_docs.clone()))
+                .route("/docs/", get(to_docs.clone()))
+                .route("/docs/{*path}", get(to_docs));
+        }
+        top = top.fallback(root_fallback(
+            &states,
+            ui::root_not_found_page(&index, some_hidden),
+            no_root_feed_hint(&index),
+        ));
         for s in states {
             let prefix = s.feed.prefix.clone();
             // Nested under `/{name}`: a feed's own routes (including its `/`
@@ -118,6 +141,47 @@ pub fn build_app(states: Vec<AppState>) -> Router {
     }
 
     apply_global_layers(top, layers)
+}
+
+/// What the multi-feed root answers for an address no route has.
+///
+/// A feed's address with a trailing slash (`/stable/`) is sent to the feed
+/// (`/stable`): nested under its prefix, the gallery's `/` is the bare
+/// prefix. A browser gets the feeds on a styled 404 rather than a blank
+/// page; a script that asks for JSON gets the hint at the service indexes.
+fn root_fallback(
+    states: &[AppState],
+    page: String,
+    hint: String,
+) -> impl Fn(axum::http::Uri, axum::http::HeaderMap) -> std::future::Ready<axum::response::Response>
+       + Clone
+       + Send
+       + Sync
+       + 'static {
+    use axum::response::IntoResponse;
+    let prefixes: Vec<String> = states.iter().map(|s| s.feed.prefix.clone()).collect();
+    move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+        let path = uri.path();
+        let response = if let Some(feed) = path
+            .strip_suffix('/')
+            .filter(|p| prefixes.iter().any(|prefix| prefix == p))
+        {
+            let target = match uri.query() {
+                Some(q) => format!("{feed}?{q}"),
+                None => feed.to_string(),
+            };
+            axum::response::Redirect::permanent(&target).into_response()
+        } else if middleware::wants_json_only(&headers) {
+            (
+                axum::http::StatusCode::NOT_FOUND,
+                axum::Json(serde_json::json!({ "error": hint })),
+            )
+                .into_response()
+        } else {
+            (axum::http::StatusCode::NOT_FOUND, Html(page.clone())).into_response()
+        };
+        std::future::ready(response)
+    }
 }
 
 /// What the root answers for a feed URL when every feed has its own prefix.

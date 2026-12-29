@@ -179,7 +179,8 @@ Try it in a scratch directory with a `nuget.config` of its own, so the feed is
 added there and not to every project on the machine:
 
 ```bash
-mkdir yanuget-try && cd yanuget-try
+mkdir yanuget-try
+cd yanuget-try
 dotnet new nugetconfig
 dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget --configfile nuget.config
 ```
@@ -200,7 +201,8 @@ dotnet nuget push Contoso.Hello.1.0.0.nupkg \
 ### Restore from it
 
 ```bash
-dotnet new console -n UseIt && cd UseIt
+dotnet new console -n UseIt
+cd UseIt
 dotnet add package Contoso.Hello --version 1.0.0 --source yanuget
 ```
 
