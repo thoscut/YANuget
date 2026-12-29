@@ -53,7 +53,7 @@ font-variant-numeric:tabular-nums}\
 a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}\
 a:hover{background:var(--hivis);color:var(--onhivis);text-decoration:none;\
 -webkit-box-decoration-break:clone;box-decoration-break:clone}\
-a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--focus);outline-offset:2px}\
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,pre:focus-visible{outline:3px solid var(--focus);outline-offset:2px}\
 .vh{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}\
 .skip{position:absolute;left:-999px;top:0;z-index:10;padding:10px 14px;background:var(--hivis);color:var(--onhivis);font-weight:700}\
 .skip:focus{left:0}\
@@ -121,11 +121,11 @@ a.tag{text-decoration:none}a.tag:hover{border-color:var(--ink)}\
 color:var(--pencil);font-size:12px;font-weight:700;line-height:18px;vertical-align:.15em;white-space:nowrap}\
 .badge.pre{color:var(--warn);border-style:dashed}\
 .badge.pin{color:var(--ink)}\
-.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}\
+.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}.badge.off{text-decoration:line-through}\
 .atbl tr.off td:not(:last-child){color:var(--pencil)}\
 .doomed{color:var(--dangerfg)}\
 .notice{margin:0 0 24px;padding:12px 16px;background:var(--stock);border:2px solid var(--ink);border-radius:8px;font-weight:600}\
-.notice.warn{border-color:var(--warn)}\
+.notice.warn{border-color:var(--warn)}.notice code{overflow-wrap:anywhere}\
 .run{margin:18px 0 0}\
 .badge.ok{color:var(--ok)}\
 .grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0 40px}\
@@ -164,6 +164,7 @@ pre code{font-size:inherit}\
 .steps .ln{display:inline-block;width:100%;padding-left:2ch;text-indent:-2ch}\
 .install .primary pre{background:var(--stock);border:2px solid var(--ink)}\
 .nw{white-space:nowrap}\
+@media(max-width:360px){.steps .nw{white-space:normal}}\
 .unit{display:none}\
 .attached{margin:0;padding:0;list-style:none;border-top:2px solid var(--ink)}\
 .attached li{padding:10px 0;border-bottom:1px solid var(--rule)}\
@@ -647,6 +648,16 @@ mod tests {
             ".crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil);overflow-wrap:anywhere}"
         ));
         assert!(STYLE.contains(".muted code{overflow-wrap:anywhere}"));
+        // `D3-1`, `D3-2`: at 320 px a notice's code wraps inside its box, a
+        // first-run step shows its last option instead of scrolling it out
+        // of sight, and a scrolling code block, which Chromium puts in the
+        // tab order, gets the same 3 px ring as every other stop.
+        assert!(STYLE.contains(".notice code{overflow-wrap:anywhere}"));
+        assert!(STYLE.contains("@media(max-width:360px){.steps .nw{white-space:normal}}"));
+        assert!(STYLE.contains(
+            "select:focus-visible,pre:focus-visible{outline:3px solid var(--focus);\
+             outline-offset:2px}"
+        ));
         assert!(STYLE.contains(
             ".versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--ink)}"
         ));

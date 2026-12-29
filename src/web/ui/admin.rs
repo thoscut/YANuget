@@ -28,6 +28,8 @@ pub struct DashboardView<'a> {
     pub default_take: i64,
     /// What a delete of a package's last version did, right after one.
     pub notice: Option<&'a ActionNotice>,
+    /// The feed has another to copy and move versions to.
+    pub moves: bool,
 }
 
 impl DashboardView<'_> {
@@ -164,7 +166,7 @@ pub fn admin_dashboard_page(
             if p.disabled > 0 {
                 let _ = write!(
                     badges,
-                    " <span class=\"badge un\">{} disabled</span>",
+                    " <span class=\"badge off\">{} disabled</span>",
                     group_digits(p.disabled)
                 );
             }
@@ -178,7 +180,7 @@ pub fn admin_dashboard_page(
             if p.unlisted > 0 {
                 let _ = write!(
                     badges,
-                    " <span class=\"badge\">{} unlisted</span>",
+                    " <span class=\"badge un\">{} unlisted</span>",
                     group_digits(p.unlisted)
                 );
             }
@@ -219,9 +221,21 @@ pub fn admin_dashboard_page(
         overview.packages.len() as i64,
         matching,
     );
+    // `D3-8`: only the actions this feed offers: approving where a version
+    // waits for it, copying and moving where there is another feed.
+    let mut verbs = Vec::new();
+    if overview.pending > 0 {
+        verbs.push("approve");
+    }
+    verbs.extend(["disable", "pin", "delete"]);
+    if view.moves {
+        verbs.extend(["copy", "move"]);
+    }
+    let last = verbs.pop().unwrap_or_default();
     let body = format!(
-        "{bar}<p class=\"muted\">Pick a package to approve, disable, pin, delete or move its \
-         versions.</p>{filters}<div class=\"card\">{list}{pager}</div>"
+        "{bar}<p class=\"muted\">Pick a package to {} or {last} its versions, or to list \
+         unlisted ones again.</p>{filters}<div class=\"card\">{list}{pager}</div>",
+        verbs.join(", ")
     );
 
     // A filter or a later page has a title of its own, as in the gallery.
@@ -520,7 +534,7 @@ impl VersionOp {
             Self::Unpin => "unpinned",
             Self::Relist => "listed",
             Self::Delete => "deleted",
-            Self::Detach => "detached",
+            Self::Detach => "deleted",
         }
     }
 
@@ -534,7 +548,8 @@ impl VersionOp {
             Self::Unpin => "Unpinned",
             Self::Relist => "Listed",
             Self::Delete => "Deleted",
-            Self::Detach => "Removed",
+            // One verb for a file, as on its button and in the docs (`D3-6`).
+            Self::Detach => "Deleted",
         }
     }
 }
@@ -558,39 +573,66 @@ pub struct ActionNotice {
     pub versions: Vec<String>,
     /// The version already was what the action makes it: nothing changed.
     pub unchanged: bool,
+    /// After a selection, the versions among [`Self::versions`] that already
+    /// were what the action makes them, when the others changed (`D3-3`).
+    pub already: Vec<String>,
     /// The file removed, for [`VersionOp::Detach`].
     pub file: Option<String>,
 }
 
 impl ActionNotice {
+    /// The versions the action changed: all but [`Self::already`].
+    fn changed(&self) -> Vec<&String> {
+        self.versions
+            .iter()
+            .filter(|v| !self.already.contains(v))
+            .collect()
+    }
+
     pub fn render(&self) -> String {
         let id = escape_html(&self.id);
+        let list = |versions: &[&String]| {
+            let mut list = versions
+                .iter()
+                .take(MAX_NOTICE_VERSIONS)
+                .map(|v| escape_html(v))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if versions.len() > MAX_NOTICE_VERSIONS {
+                let _ = write!(list, " and {} more", versions.len() - MAX_NOTICE_VERSIONS);
+            }
+            list
+        };
         let n = self.versions.len();
-        let (what, it, shows) = if n == 1 {
+        let changed = if self.unchanged {
+            self.versions.iter().collect()
+        } else {
+            self.changed()
+        };
+        let k = changed.len();
+        let (what, it, shows) = if !self.already.is_empty() && !self.unchanged {
+            // Some of a selection: "Pinned 1 of 2 versions of X (2.8.0)".
+            (
+                format!("{k} of {n} versions of {id} ({})", list(&changed)),
+                if k == 1 { "it" } else { "them" },
+                if k == 1 { "it shows" } else { "they show" },
+            )
+        } else if n == 1 {
             (
                 format!("{id} {}", escape_html(&self.versions[0])),
                 "it",
                 "it shows",
             )
         } else {
-            let mut list = self
-                .versions
-                .iter()
-                .take(MAX_NOTICE_VERSIONS)
-                .map(|v| escape_html(v))
-                .collect::<Vec<_>>()
-                .join(", ");
-            if n > MAX_NOTICE_VERSIONS {
-                let _ = write!(list, " and {} more", n - MAX_NOTICE_VERSIONS);
-            }
             (
-                format!("{n} versions of {id} ({list})"),
+                format!("{n} versions of {id} ({})", list(&changed)),
                 "them",
                 "they show",
             )
         };
         let text = if self.unchanged {
-            format!("{what} was already {}; nothing changed.", self.op.past())
+            let was = if n == 1 { "was" } else { "were" };
+            format!("{what} {was} already {}; nothing changed.", self.op.past())
         } else {
             let verb = self.op.verb();
             match self.op {
@@ -611,6 +653,17 @@ impl ActionNotice {
                 ),
             }
         };
+        let mut text = text;
+        if !self.unchanged && !self.already.is_empty() {
+            let already: Vec<&String> = self.already.iter().collect();
+            let was = if already.len() == 1 { "was" } else { "were" };
+            let _ = write!(
+                text,
+                " {} {was} already {}.",
+                list(&already),
+                self.op.past()
+            );
+        }
         done_notice(false, &text)
     }
 
@@ -620,9 +673,10 @@ impl ActionNotice {
             return "Nothing changed".to_string();
         }
         let verb = self.op.verb();
-        let what = match (self.op, &self.file, self.versions.as_slice()) {
+        let changed = self.changed();
+        let what = match (self.op, &self.file, changed.as_slice()) {
             (VersionOp::Detach, Some(file), _) => file.clone(),
-            (_, _, [one]) => one.clone(),
+            (_, _, [one]) => (*one).clone(),
             (_, _, many) => format!("{} versions", many.len()),
         };
         let again = if self.op == VersionOp::Relist {
@@ -689,11 +743,11 @@ pub fn admin_package_page(
         let mut status = if fv.pending {
             "<span class=\"badge pend\">pending</span>".to_string()
         } else if !p.enabled {
-            "<span class=\"badge un\">disabled</span>".to_string()
+            "<span class=\"badge off\">disabled</span>".to_string()
         } else if p.listed {
             "<span class=\"badge ok\">active</span>".to_string()
         } else {
-            "<span class=\"badge\">unlisted</span>".to_string()
+            "<span class=\"badge un\">unlisted</span>".to_string()
         };
         if fv.flagged {
             status.push_str(" <span class=\"badge flag\" title=\"policy\">flagged</span>");
@@ -941,8 +995,8 @@ pub fn admin_package_page(
          <p class=\"muted\">Disabled and pending versions are hidden from clients and not \
          downloadable. Unlisted versions (what a client's <code>nuget delete</code> leaves) \
          still restore by exact version; List again shows them in search. A pinned version is \
-         never deleted by retention. Delete removes this feed's membership; moving keeps the \
-         files, since the other feed then holds them.</p>\
+         never deleted by retention. Delete removes the version from this feed; its files go \
+         only when no other feed holds it.</p>\
          <div class=\"card\"><div class=\"scroll\"><table class=\"atbl vers\">\
          <thead><tr><th class=\"pick\"><input type=\"checkbox\" class=\"all\" \
          aria-label=\"Select every version\" hidden></th>\
@@ -1190,7 +1244,8 @@ fn admin_files(urls: &UrlBuilder, id: &str, extras: &AdminPackageExtras, csrf: &
              <td><code title=\"{sha}\">{short}\u{2026}</code></td><td class=\"muted\">{dl}</td>\
              <td><div class=\"actions\"><a class=\"btn\" href=\"{href}\" aria-label=\"Download {name}\">Download</a>\
              <form method=\"post\" action=\"{action}\" data-confirm=\"{confirm}\">{csrf}\
-             <button type=\"submit\" class=\"danger\">Delete</button></form></div></td></tr>",
+             <button type=\"submit\" class=\"danger\">Delete<span class=\"vh\"> {name}</span></button>\
+             </form></div></td></tr>",
             v = escape_html(&f.normalized_version),
             name = escape_html(&f.name),
             size = human_size(f.size),
@@ -1479,11 +1534,13 @@ mod tests {
         overview.disabled = 1;
         let html = admin_dashboard_page(&urls, &overview, &dashboard(AdminFilter::Disabled, 0, 20));
         // `D2-7`: and the unlisted, which come back only from the admin area.
+        // `D3-5`: dotted means unlisted here as in the gallery; disabled is
+        // struck through.
         assert!(
             html.contains(
-                "<span class=\"badge un\">1 disabled</span> \
+                "<span class=\"badge off\">1 disabled</span> \
                  <span class=\"badge pin\">2 pinned</span> \
-                 <span class=\"badge\">3 unlisted</span>"
+                 <span class=\"badge un\">3 unlisted</span>"
             ),
             "{html}"
         );
@@ -1549,6 +1606,7 @@ mod tests {
             id: "A.<b>".into(),
             versions: vec!["1.0.0".into()],
             unchanged,
+            already: Vec::new(),
             file: None,
         };
         assert_eq!(
@@ -1582,6 +1640,7 @@ mod tests {
             id: "Acme.Logging".into(),
             versions: vec!["2.7.4".into(), "2.8.0".into()],
             unchanged: false,
+            already: Vec::new(),
             file: None,
         };
         assert!(
@@ -1608,16 +1667,95 @@ mod tests {
             id: "Acme.Logging".into(),
             versions: vec!["2.8.0".into()],
             unchanged: false,
+            already: Vec::new(),
             file: Some("setup<.iso".into()),
         };
         assert!(
             detach
                 .render()
-                .contains(">Removed the file setup&lt;.iso from Acme.Logging 2.8.0.</p>"),
+                .contains(">Deleted the file setup&lt;.iso from Acme.Logging 2.8.0.</p>"),
             "{}",
             detach.render()
         );
-        assert_eq!(detach.short(), "Removed setup<.iso");
+        assert_eq!(detach.short(), "Deleted setup<.iso");
+    }
+
+    /// `D3-8`: the dashboard's help names only the actions the feed offers,
+    /// and listing again among them.
+    #[test]
+    fn the_dashboard_help_names_only_actions_the_feed_has() {
+        let urls = UrlBuilder::new("https://host");
+        let plain = admin_dashboard_page(
+            &urls,
+            &overview_of(&[("Plain.Pkg", 1, 0, 0)]),
+            &dashboard(AdminFilter::All, 0, 20),
+        );
+        assert!(
+            plain.contains(
+                "Pick a package to disable, pin or delete its versions, or to list unlisted ones \
+                 again."
+            ),
+            "{plain}"
+        );
+        let all = admin_dashboard_page(
+            &urls,
+            &overview_of(&[("Waits.Pkg", 1, 1, 0)]),
+            &DashboardView {
+                moves: true,
+                ..dashboard(AdminFilter::All, 0, 20)
+            },
+        );
+        assert!(
+            all.contains("Pick a package to approve, disable, pin, delete, copy or move its"),
+            "{all}"
+        );
+    }
+
+    /// `D3-3`: a selection's notice counts the versions that changed and
+    /// names those that already were in that state, rather than claim a
+    /// change for all of them.
+    #[test]
+    fn a_notice_after_a_selection_counts_only_what_changed() {
+        let mut some = ActionNotice {
+            op: VersionOp::Pin,
+            id: "Acme.Logging".into(),
+            versions: vec!["2.7.4".into(), "2.8.0".into()],
+            unchanged: false,
+            already: vec!["2.7.4".into()],
+            file: None,
+        };
+        assert!(
+            some.render().contains(
+                ">Pinned 1 of 2 versions of Acme.Logging (2.8.0): retention never deletes \
+                 it. 2.7.4 was already pinned.</p>"
+            ),
+            "{}",
+            some.render()
+        );
+        assert_eq!(some.short(), "Pinned 2.8.0");
+        some.op = VersionOp::Enable;
+        some.versions.push("3.0.0".into());
+        assert!(
+            some.render().contains(
+                ">Enabled 2 of 3 versions of Acme.Logging (2.8.0, 3.0.0): clients can download \
+                 them again. 2.7.4 was already enabled.</p>"
+            ),
+            "{}",
+            some.render()
+        );
+        // None changed: said as such.
+        let none = ActionNotice {
+            unchanged: true,
+            already: Vec::new(),
+            ..some
+        };
+        assert!(
+            none.render()
+                .contains("(2.7.4, 2.8.0, 3.0.0) were already enabled; nothing changed."),
+            "{}",
+            none.render()
+        );
+        assert_eq!(none.short(), "Nothing changed");
     }
 
     #[test]
@@ -1832,7 +1970,7 @@ mod tests {
         assert!(pkg.contains("/disable"));
         assert!(pkg.contains("/enable"));
         assert!(pkg.contains("/delete"));
-        assert!(pkg.contains("badge un")); // the disabled one
+        assert!(pkg.contains("<span class=\"badge off\">disabled</span>")); // the disabled one
         assert!(pkg.contains("badge ok")); // the active one
     }
 
@@ -1944,6 +2082,11 @@ mod tests {
         );
         assert!(
             admin.contains("action=\"/admin/packages/contoso.utils/1.0.0/files/base.wim/delete\""),
+            "{admin}"
+        );
+        // `D3-6`: each file's button carries its name, as the versions' do.
+        assert!(
+            admin.contains("class=\"danger\">Delete<span class=\"vh\"> base.wim</span></button>"),
             "{admin}"
         );
         assert!(

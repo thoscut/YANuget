@@ -155,6 +155,7 @@ impl DashboardParams {
             id: id.to_string(),
             versions: versions.iter().map(NuGetVersion::normalized).collect(),
             unchanged: false,
+            already: Vec::new(),
             file: None,
         }))
     }
@@ -193,6 +194,7 @@ pub(super) async fn admin_dashboard(
             take,
             default_take,
             notice: notice.as_ref(),
+            moves: transfer_targets(&state, &headers).next().is_some(),
         },
     )))
 }
@@ -306,11 +308,30 @@ impl AdminPackageQuery {
                 return None;
             }
         }
+        // `same=1` says none changed; a list names those that did not, and
+        // only those named among the versions count.
+        let (unchanged, already) = match self.same.as_deref() {
+            None => (false, Vec::new()),
+            Some("1") => (true, Vec::new()),
+            Some(list) => {
+                let listed: Vec<String> = report_versions(list)?
+                    .iter()
+                    .map(NuGetVersion::normalized)
+                    .collect();
+                let already: Vec<String> = named
+                    .iter()
+                    .filter(|v| listed.contains(v))
+                    .cloned()
+                    .collect();
+                (already.len() == named.len(), already)
+            }
+        };
         Some(ui::ActionNotice {
             op,
             id: id.to_string(),
             versions: named,
-            unchanged: self.same.is_some(),
+            unchanged,
+            already: if unchanged { Vec::new() } else { already },
             file,
         })
     }
@@ -782,11 +803,34 @@ pub(super) async fn admin_bulk(
         }
         check_shown_builds(&state, &body, &id, &versions).await?;
     }
+    // `D3-3`: the versions that already are what the action makes them are
+    // left alone and named as such, as the one-version actions do: a notice
+    // once said "Enabled 2 versions …: clients can download them again" of
+    // two that never were disabled. Leaving them alone also keeps a listed
+    // version's listing for a mirror to follow (`T2-11`).
+    let mut already = Vec::new();
     if let Some(change) = flag {
-        state
-            .db
-            .update_memberships(state.feed(), &id, &versions, change)
-            .await?;
+        let mut changing = Vec::with_capacity(versions.len());
+        for v in &versions {
+            let m = membership(&state, &id, v).await?;
+            let same = match change {
+                MembershipChange::Enabled(on) => m.enabled == on,
+                MembershipChange::Approve => !m.pending,
+                MembershipChange::Pinned(on) => m.pinned == on,
+                MembershipChange::Listed(on) => m.listed == on,
+            };
+            if same {
+                already.push(v.clone());
+            } else {
+                changing.push(v.clone());
+            }
+        }
+        if !changing.is_empty() {
+            state
+                .db
+                .update_memberships(state.feed(), &id, &changing, change)
+                .await?;
+        }
     }
     drop(_guards);
 
@@ -912,7 +956,10 @@ pub(super) async fn admin_bulk(
         op.version_op().map(|op| {
             action_report_url(
                 &admin_package_url(&state.feed.prefix, &id),
-                &Report::new(op, &versions),
+                &Report {
+                    already: &already,
+                    ..Report::new(op, &versions)
+                },
             )
         })
     });
@@ -1000,6 +1047,9 @@ struct Report<'a> {
     id: Option<&'a str>,
     /// The action changed nothing.
     unchanged: bool,
+    /// After a selection, the versions that already were in the state the
+    /// action leaves them in; all of them is [`Self::unchanged`].
+    already: &'a [NuGetVersion],
     /// The file a detach removed.
     file: Option<&'a str>,
 }
@@ -1011,6 +1061,7 @@ impl<'a> Report<'a> {
             versions,
             id: None,
             unchanged: false,
+            already: &[],
             file: None,
         }
     }
@@ -1050,8 +1101,17 @@ fn action_report_url(page: &str, report: &Report) -> String {
         url.push_str("&file=");
         url.push_str(&utf8_percent_encode(file, KEEP).to_string());
     }
-    if report.unchanged {
+    // `same=1`: none changed; `same=` with versions: those did not.
+    if report.unchanged || (!report.already.is_empty() && report.already.len() == versions.len()) {
         url.push_str("&same=1");
+    } else if !report.already.is_empty() {
+        let already: Vec<String> = report
+            .already
+            .iter()
+            .map(NuGetVersion::normalized)
+            .collect();
+        url.push_str("&same=");
+        url.push_str(&utf8_percent_encode(&already.join(","), KEEP).to_string());
     }
     url.push_str(DONE_FRAGMENT);
     url
