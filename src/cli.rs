@@ -260,8 +260,14 @@ pub async fn run_config(config_path: Option<&str>, args: ConfigArgs) -> anyhow::
                     if report.errors.len() == 1 { "" } else { "s" }
                 );
             }
+            // "ok" over a screenful of warnings read as "nothing to look at".
+            let warned = match report.warnings.len() {
+                0 => String::new(),
+                1 => ", with 1 warning".to_string(),
+                n => format!(", with {n} warnings"),
+            };
             println!(
-                "configuration ok{}",
+                "configuration ok{warned}{}",
                 config_path.map_or(String::new(), |p| format!(": {p}"))
             );
             Ok(())

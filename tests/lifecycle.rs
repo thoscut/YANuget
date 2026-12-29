@@ -403,6 +403,17 @@ async fn a_renamed_feed_gets_its_versions_back() {
     let free = silent_port().await;
     let check = yanuget(&path, &["new"], free, &["config", "check"]).await;
     assert!(check.status.success(), "{}", text(&check));
+    // "ok", with the count of what it warned about (`P2-2`).
+    let warned = text(&check)
+        .lines()
+        .filter(|l| l.starts_with("warning: "))
+        .count();
+    assert!(warned > 1, "{}", text(&check));
+    assert!(
+        text(&check).contains(&format!("configuration ok, with {warned} warnings")),
+        "{}",
+        text(&check)
+    );
     assert!(
         text(&check).contains("warning: feed \"old\" is not configured"),
         "{}",

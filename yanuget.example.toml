@@ -196,9 +196,10 @@ enabled = false               # YANUGET_RETENTION_ENABLED — master switch
 prune_on_push = false         # YANUGET_RETENTION_PRUNE_ON_PUSH — prune after each push, even with interval_hours = 0
 interval_hours = 24           # YANUGET_RETENTION_INTERVAL_HOURS — background sweep (0 = off)
 
-# Leave a limit unset to not apply it; 0 is not off (keep_latest_* = 0 keeps
-# none, max_age_days = 0 is refused). At least one limit must be set for the
-# sweep to do anything.
+# Leave a limit unset to not apply it; 0 is not off (keep_latest_stable = 0
+# keeps only the newest stable version, keep_latest_prerelease = 0 deletes the
+# pre-releases of a package that has a stable one, max_age_days = 0 is
+# refused). At least one limit must be set for the sweep to do anything.
 # keep_latest_stable = 10       # YANUGET_RETENTION_KEEP_LATEST_STABLE
 # keep_latest_prerelease = 5    # YANUGET_RETENTION_KEEP_LATEST_PRERELEASE
 # max_age_days = 180            # YANUGET_RETENTION_MAX_AGE_DAYS — days in this feed

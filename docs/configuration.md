@@ -316,12 +316,13 @@ it.
 | `retention.enabled` | `YANUGET_RETENTION_ENABLED` | bool | `false` | Master switch. |
 | `retention.prune_on_push` | `YANUGET_RETENTION_PRUNE_ON_PUSH` | bool | `false` | Prune a package right after each push. This does not wait for the sweep: with `interval_hours = 0` it still deletes, so set it to `false` while previewing the rules. |
 | `retention.interval_hours` | `YANUGET_RETENTION_INTERVAL_HOURS` | int | `24` | Background sweep interval; `0` disables the sweep. The first sweep runs 15 minutes after startup. |
-| `retention.keep_latest_stable` | `YANUGET_RETENTION_KEEP_LATEST_STABLE` | int | *(unset)* | Keep newest N stable versions per id. Unset means no limit; `0` is not off, it keeps none (`config check` warns). |
-| `retention.keep_latest_prerelease` | `YANUGET_RETENTION_KEEP_LATEST_PRERELEASE` | int | *(unset)* | Keep newest N pre-release versions per id. Unset means no limit; `0` is not off, it keeps none (`config check` warns). |
+| `retention.keep_latest_stable` | `YANUGET_RETENTION_KEEP_LATEST_STABLE` | int | *(unset)* | Keep newest N stable versions per id. Unset means no limit; `0` is not off: it keeps only the newest stable version, which retention always keeps, and deletes every older one (`config check` warns). |
+| `retention.keep_latest_prerelease` | `YANUGET_RETENTION_KEEP_LATEST_PRERELEASE` | int | *(unset)* | Keep newest N pre-release versions per id. Unset means no limit; `0` is not off: it deletes every pre-release of a package that has a stable version, and all but the newest of one that has none (`config check` warns). |
 | `retention.max_age_days` | `YANUGET_RETENTION_MAX_AGE_DAYS` | int | *(unset)* | Prune versions added to the feed more than N days ago. Unset means any age is kept; `0` is refused, since it would delete everything. |
 | `retention.exclude_id_prefixes` | `YANUGET_RETENTION_EXCLUDE_ID_PREFIXES` | string[] (env: comma-separated) | `[]` | Package-id prefixes retention never prunes. |
 
-With no limit set, the sweep does nothing even when `enabled`.
+With no limit set, the sweep does nothing even when `enabled` (`config check`
+and the startup log warn).
 
 `exclude_id_prefixes` takes an id out of retention entirely: every version of
 it is kept, and the page lists none of them. Prefixes match like
@@ -671,8 +672,9 @@ the feed's keys, so guesses at the preview key count against
 [`max_failed_auth`](#rate-limiting). The feed's push or admin key, a blank
 password and other schemes such as a gateway's `Bearer` token get the `404`.
 
-`yanuget config check` warns when the preview key is also another key of the
-feed.
+`yanuget config check` and the startup log warn when the preview key is also
+another key of the feed, and say what that gives away: the admin key as preview
+key gives everyone who may preview the admin area.
 
 #### Replacing a pending version
 
@@ -747,8 +749,8 @@ responses also carry a `Strict-Transport-Security` header (one year).
 ## Security notes
 
 - **Always set `api_key` in production.** Without it, push and delete are open
-  to anyone who can reach the server; YANuget logs a loud warning at startup in
-  that case. The key is compared in constant time.
+  to anyone who can reach the server; YANuget logs a warning at startup in
+  that case, as `config check` does. The key is compared in constant time.
 - The `/admin` area (set `admin_api_key`) and the gallery should only be exposed
   over HTTPS — keep TLS on, or terminate it at a proxy.
 - Admin **state changes** additionally require a CSRF token (embedded in the

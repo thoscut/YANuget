@@ -190,16 +190,70 @@ fn check_file_types(feed: &ResolvedFeed, report: &mut Report) {
     }
 }
 
-/// The warnings about keys and retention limits that both `config check` and
-/// the server's startup give, from one list so that neither forgets one the
-/// other has.
+/// The warnings about keys and retention that both `config check` and the
+/// server's startup give, from one list so that neither forgets one the
+/// other has, and neither words one differently.
+///
+/// A warning that comes out the same for several feeds is given once, naming
+/// them all: ten feeds sharing the global `[retention]` gave ten lines that
+/// differed in the name alone, and a new line among them went unread.
 pub fn startup_warnings(config: &Config, feeds: &[ResolvedFeed]) -> Vec<String> {
     let mut warnings = short_key_warnings(config, feeds);
+    // In the order first given, with the feeds each applies to.
+    let mut grouped: Vec<(FeedWarning, Vec<&str>)> = Vec::new();
     for feed in feeds {
-        warnings.extend(shared_key_warnings(feed));
-        warnings.extend(retention_warnings(feed));
+        let mut found = open_feed_warnings(feed);
+        found.extend(shared_key_warnings(feed));
+        found.extend(retention_warnings(config, feed));
+        for warning in found {
+            match grouped.iter_mut().find(|(w, _)| *w == warning) {
+                Some((_, names)) => names.push(&feed.name),
+                None => grouped.push((warning, vec![feed.name.as_str()])),
+            }
+        }
+    }
+    for (warning, names) in grouped {
+        warnings.push(match warning.global {
+            Some(setting) => format!(
+                "{setting} (global, used by feeds {}): {}",
+                names.join(", "),
+                warning.text
+            ),
+            None if names.len() == 1 => format!("feed {}: {}", names[0], warning.text),
+            None => format!("feeds {}: {}", names.join(", "), warning.text),
+        });
     }
     warnings
+}
+
+/// A warning about one feed, before the feed is named.
+#[derive(Debug, PartialEq, Eq)]
+struct FeedWarning {
+    /// The global setting it comes from, when the feed has none of its own
+    /// and `[[feeds]]` lists the feeds that share it; it is named instead of
+    /// the feeds' own settings, which do not exist.
+    global: Option<&'static str>,
+    text: String,
+}
+
+impl FeedWarning {
+    fn own(text: impl Into<String>) -> Self {
+        FeedWarning {
+            global: None,
+            text: text.into(),
+        }
+    }
+}
+
+/// A feed anyone may push to and delete from.
+fn open_feed_warnings(feed: &ResolvedFeed) -> Vec<FeedWarning> {
+    if feed.api_keys.is_empty() {
+        vec![FeedWarning::own(
+            "no push key, so push and delete are open to anyone who can reach the server",
+        )]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Where a feed's push and admin keys come from: its own settings, or the
@@ -301,95 +355,125 @@ fn short_key_warnings(config: &Config, feeds: &[ResolvedFeed]) -> Vec<String> {
 
 /// One key in two roles: whoever holds it for the lesser role has the
 /// greater one too. Named by role, never shown.
-fn shared_key_warnings(feed: &ResolvedFeed) -> Vec<String> {
-    let name = &feed.name;
+fn shared_key_warnings(feed: &ResolvedFeed) -> Vec<FeedWarning> {
     let mut warnings = Vec::new();
     let read = feed.read_api_key.as_deref();
+    let preview = feed.preview_api_key.as_deref();
+    let is_push = |key: &str| feed.api_keys.iter().any(|k| k == key);
     if let Some(admin) = feed.admin_api_key.as_deref() {
-        if feed.api_keys.iter().any(|k| k == admin) {
+        if is_push(admin) {
             let consequence = if feed.requires_approval {
                 "whoever can push can approve their own versions, and requires_approval \
                  checks nothing"
             } else {
                 "whoever can push also has the admin area (delete for good, approve, promote)"
             };
-            warnings.push(format!(
-                "feed {name}: the admin key is also a push key, so {consequence}; give the \
-                 admin key its own value"
-            ));
+            warnings.push(FeedWarning::own(format!(
+                "the admin key is also a push key, so {consequence}; give the admin key its \
+                 own value"
+            )));
         }
         if read == Some(admin) {
-            warnings.push(format!(
-                "feed {name}: the admin key is also the read key, so everyone who can download \
-                 has the admin area; give the admin key its own value"
+            warnings.push(FeedWarning::own(
+                "the admin key is also the read key, so everyone who can download has the \
+                 admin area; give the admin key its own value",
+            ));
+        }
+        if preview == Some(admin) {
+            warnings.push(FeedWarning::own(
+                "the admin key is also the preview key, so everyone who may preview pending \
+                 versions has the admin area; give the admin key its own value",
             ));
         }
     }
     if let Some(read) = read {
-        if feed.api_keys.iter().any(|k| k == read) {
-            warnings.push(format!(
-                "feed {name}: the read key is also a push key, so everyone who can download \
-                 can push; give the read key its own value"
+        if is_push(read) {
+            warnings.push(FeedWarning::own(
+                "the read key is also a push key, so everyone who can download can push; \
+                 give the read key its own value",
+            ));
+        }
+        if preview == Some(read) {
+            warnings.push(FeedWarning::own(
+                "the read key is also the preview key, so everyone who can download sees \
+                 pending versions; give the preview key its own value",
+            ));
+        }
+    }
+    if let Some(preview) = preview {
+        if is_push(preview) {
+            warnings.push(FeedWarning::own(
+                "the preview key is also a push key, so everyone who may preview pending \
+                 versions can push; give the preview key its own value",
             ));
         }
     }
     warnings
 }
 
-/// A `keep_latest_*` of `0` is legal, and keeps none of that kind: everywhere
-/// else in the configuration `0` means "off", so it is easily meant that way.
-/// (`max_age_days = 0` is refused outright when the feeds are resolved.)
-fn retention_warnings(feed: &ResolvedFeed) -> Vec<String> {
+/// Retention set to do what it probably was not meant to: a `keep_latest_*`
+/// of `0` is legal, and keeps only the floor retention never goes below,
+/// while everywhere else in the configuration `0` means "off"; and an
+/// enabled policy without a limit deletes nothing. (`max_age_days = 0` is
+/// refused outright when the feeds are resolved.)
+fn retention_warnings(config: &Config, feed: &ResolvedFeed) -> Vec<FeedWarning> {
     let r = &feed.retention;
-    [
-        ("keep_latest_stable", r.keep_latest_stable, "stable"),
-        (
-            "keep_latest_prerelease",
-            r.keep_latest_prerelease,
-            "pre-release",
-        ),
-    ]
-    .into_iter()
-    .filter(|(_, keep, _)| *keep == Some(0))
-    .map(|(key, _, kind)| {
-        format!(
-            "feed {}: retention.{key} = 0 keeps no {kind} versions at all (0 is not \
-             \"no limit\"; leave it unset for that)",
-            feed.name
-        )
-    })
-    .collect()
+    // Shared with other feeds only where `[[feeds]]` lists them; the
+    // implicit feed's settings are the global ones by definition.
+    let global = config
+        .feeds
+        .iter()
+        .find(|f| f.name == feed.name)
+        .is_some_and(|f| f.retention.is_none())
+        .then_some("[retention]");
+    let key = |name: &str| match global {
+        Some(_) => name.to_string(),
+        None => format!("retention.{name}"),
+    };
+    let mut texts = Vec::new();
+    if r.keep_latest_stable == Some(0) {
+        texts.push(format!(
+            "{} = 0 keeps only the newest stable version of each package, the floor \
+             retention never goes below, and deletes every older one; 0 is not \
+             \"no limit\", leave it unset for that",
+            key("keep_latest_stable")
+        ));
+    }
+    if r.keep_latest_prerelease == Some(0) {
+        texts.push(format!(
+            "{} = 0 deletes every pre-release of a package that has a stable version, \
+             and all but the newest of one that has none; 0 is not \"no limit\", leave it \
+             unset for that",
+            key("keep_latest_prerelease")
+        ));
+    }
+    if r.enabled && !r.has_limits() {
+        texts.push(format!(
+            "{} = true, but it sets no limit (keep_latest_stable, keep_latest_prerelease, \
+             max_age_days), so it deletes nothing",
+            key("enabled")
+        ));
+    }
+    texts
+        .into_iter()
+        .map(|text| FeedWarning { global, text })
+        .collect()
 }
 
 fn check_feed(feed: &ResolvedFeed, report: &mut Report) {
     let name = &feed.name;
-    if let Some(preview) = &feed.preview_api_key {
-        let reused = feed.read_api_key.as_deref() == Some(preview.as_str())
-            || feed.api_keys.contains(preview)
-            || feed.admin_api_key.as_deref() == Some(preview.as_str());
-        if reused {
-            report.warnings.push(format!(
-                "feed {name}: the preview key is also another key of the feed; give it \
-                 its own, or everyone holding that one can download pending versions"
-            ));
-        }
-        if !feed.requires_approval {
-            report.notes.push(format!(
-                "feed {name}: a preview key without requires_approval only matters for \
-                 versions promoted in while pending"
-            ));
-        }
+    // A preview key in another role is among the startup warnings.
+    if feed.preview_api_key.is_some() && !feed.requires_approval {
+        report.notes.push(format!(
+            "feed {name}: a preview key without requires_approval only matters for \
+             versions promoted in while pending"
+        ));
     }
     if feed.allow_overwrite == crate::config::OverwriteMode::PendingOnly && !feed.requires_approval
     {
         report.warnings.push(format!(
             "feed {name}: allow_overwrite = \"pending-only\" without requires_approval; \
              only versions promoted in while pending elsewhere can be replaced"
-        ));
-    }
-    if feed.api_keys.is_empty() {
-        report.warnings.push(format!(
-            "feed {name}: no push key, so push and delete are open to anyone who can reach it"
         ));
     }
     if feed.admin_api_key.is_none() {
@@ -666,6 +750,150 @@ mod tests {
         assert!(!report.warnings.iter().any(|w| w.contains(&key)));
     }
 
+    /// `T2-6`: the preview key is checked with the others, at startup too,
+    /// and each pairing says what it gives away.
+    #[test]
+    fn a_preview_key_in_another_role_says_what_that_gives_away() {
+        let with_preview = |name: &str, other: &str| {
+            let mut feed = FeedConfig {
+                name: name.into(),
+                requires_approval: true,
+                api_key: Some("p".repeat(40)),
+                admin_api_key: Some("a".repeat(40)),
+                read_api_key: Some("r".repeat(40)),
+                ..Default::default()
+            };
+            feed.preview_api_key = Some(other.repeat(40));
+            feed
+        };
+        let config = Config {
+            tls_enabled: false,
+            feeds: vec![
+                with_preview("f-admin", "a"),
+                with_preview("f-push", "p"),
+                with_preview("f-read", "r"),
+                with_preview("f-own", "v"),
+            ],
+            ..Config::default()
+        };
+        let feeds = config.resolved_feeds().unwrap();
+        let warnings = startup_warnings(&config, &feeds);
+        let about = |feed: &str| -> Vec<&String> {
+            warnings
+                .iter()
+                .filter(|w| w.starts_with(&format!("feed {feed}: ")))
+                .collect()
+        };
+        assert_eq!(about("f-admin").len(), 1, "{warnings:?}");
+        assert!(
+            about("f-admin")[0]
+                .contains("everyone who may preview pending versions has the admin area"),
+            "{warnings:?}"
+        );
+        assert!(about("f-push")[0].contains("can push"), "{warnings:?}");
+        assert!(
+            about("f-read")[0].contains("everyone who can download sees pending versions"),
+            "{warnings:?}"
+        );
+        assert!(about("f-own").is_empty(), "{warnings:?}");
+        // `config check` gives the same lines, and only once.
+        let report = checked(config);
+        let preview: Vec<&String> = report
+            .warnings
+            .iter()
+            .filter(|w| w.contains("preview key"))
+            .collect();
+        assert_eq!(preview.len(), 3, "{report:?}");
+    }
+
+    /// `P2-2`: a warning several feeds share is given once, naming them, and
+    /// the one from a global setting names that setting.
+    #[test]
+    fn a_warning_shared_by_feeds_is_given_once() {
+        let feed = |name: &str| FeedConfig {
+            name: name.into(),
+            ..Default::default()
+        };
+        let key = "k".repeat(40);
+        let config = Config {
+            tls_enabled: false,
+            api_key: Some(key.clone()),
+            admin_api_key: Some(key),
+            retention: crate::config::RetentionConfig {
+                enabled: true,
+                keep_latest_stable: Some(0),
+                ..Default::default()
+            },
+            feeds: vec![
+                feed("dev"),
+                feed("test"),
+                FeedConfig {
+                    retention: Some(crate::config::RetentionConfig {
+                        enabled: true,
+                        keep_latest_stable: Some(0),
+                        ..Default::default()
+                    }),
+                    ..feed("stable")
+                },
+            ],
+            ..Config::default()
+        };
+        let feeds = config.resolved_feeds().unwrap();
+        let warnings = startup_warnings(&config, &feeds);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("feeds dev, test, stable: the admin key is also a push key"),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[1].starts_with(
+                "[retention] (global, used by feeds dev, test): keep_latest_stable = 0 keeps only"
+            ),
+            "{warnings:?}"
+        );
+        assert!(
+            warnings[2].starts_with("feed stable: retention.keep_latest_stable = 0 keeps only"),
+            "{warnings:?}"
+        );
+    }
+
+    /// `P2-11`: retention switched on without a limit does nothing, and
+    /// says so.
+    #[test]
+    fn retention_without_a_limit_is_warned_about() {
+        let report = checked(Config {
+            tls_enabled: false,
+            api_key: Some("k".repeat(40)),
+            retention: crate::config::RetentionConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        assert!(
+            report.warnings.iter().any(|w| w
+                == "feed default: retention.enabled = true, but it sets no limit \
+                    (keep_latest_stable, keep_latest_prerelease, max_age_days), so it \
+                    deletes nothing"),
+            "{report:?}"
+        );
+        // Off, or with a limit, it says nothing.
+        let quiet = checked(Config {
+            tls_enabled: false,
+            api_key: Some("k".repeat(40)),
+            retention: crate::config::RetentionConfig {
+                enabled: true,
+                max_age_days: Some(30),
+                ..Default::default()
+            },
+            ..Config::default()
+        });
+        assert!(
+            !quiet.warnings.iter().any(|w| w.contains("retention")),
+            "{quiet:?}"
+        );
+    }
+
     #[test]
     fn a_retention_limit_of_zero_is_warned_about_or_refused() {
         let retention = |keep: Option<usize>, age: Option<u64>| crate::config::RetentionConfig {
@@ -681,8 +909,10 @@ mod tests {
         });
         assert!(report.is_ok(), "{report:?}");
         assert!(
-            report.warnings.iter().any(|w| w
-                .contains("retention.keep_latest_prerelease = 0 keeps no pre-release versions")),
+            report.warnings.iter().any(|w| w.contains(
+                "retention.keep_latest_prerelease = 0 deletes every pre-release of a package \
+                 that has a stable version"
+            )),
             "{report:?}"
         );
         assert!(!report

@@ -95,9 +95,11 @@ What it checks:
   `YANUGET_ADMIN_APIKEY` would otherwise be ignored without a word);
 - `[monitoring]` enabled without a token, which leaves `/metrics` and
   `/health/status` open;
-- a preview key that repeats another key of the feed, `pending-only` without
-  `requires_approval`, and a feed's file types that are empty or can never
-  match;
+- a key in two roles (admin, push, read, preview), with what it gives away;
+  a retention `keep_latest_*` of `0`, with what it keeps; retention enabled
+  without a limit, which deletes nothing;
+- `pending-only` without `requires_approval`, and a feed's file types that
+  are empty or can never match;
 - a relative `data_dir`, `storage_path` or `database_path` is a warning: the
   commands you run by hand (`backup`, `restore`, `feeds`) resolve it against
   the directory they run in, and `restore` refuses it;
@@ -107,6 +109,11 @@ What it checks:
   with them. The database is only read; when there is none yet, or it cannot be
   opened, a note says so.
 
-It prints `error:`, `warning:` and `note:` lines, then `configuration ok`, and
+A warning that applies to several feeds alike is given once, naming them, and
+the startup log gives the same warnings in the same words.
+
+It prints `error:`, `warning:` and `note:` lines, then `configuration ok` (with
+the number of warnings, if there were any: `configuration ok, with 3
+warnings`), and
 exits `1` if there was any error — so it can run as `ExecStartPre=` in a
 systemd unit, or in the pipeline that deploys the file.
