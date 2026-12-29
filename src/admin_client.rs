@@ -6,8 +6,9 @@
 //! key, confirms the version's package is in the feed and carries the CSRF
 //! token every admin POST needs (see `docs/api.md`, *CSRF*), then the POST
 //! itself with that token in `X-CSRF-Token`. The server answers a successful
-//! action with `303 See Other`; anything else carries a JSON `error` message,
-//! which is shown as is.
+//! action with `303 See Other`, whose `Location` says what it did (`?done=`,
+//! and `same=1` when the version already was in that state); anything else
+//! carries a JSON `error` message, which is shown as is.
 
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ pub enum Action {
     Disable,
     Pin,
     Unpin,
+    /// List an unlisted version again (a client's `nuget delete` unlists).
+    Relist,
     Delete,
 }
 
@@ -37,6 +40,7 @@ impl Action {
             Self::Disable => "disable",
             Self::Pin => "pin",
             Self::Unpin => "unpin",
+            Self::Relist => "relist",
             Self::Delete => "delete",
         }
     }
@@ -49,6 +53,7 @@ impl Action {
             Self::Disable => "disabled",
             Self::Pin => "pinned",
             Self::Unpin => "unpinned",
+            Self::Relist => "listed",
             Self::Delete => "deleted",
         }
     }
@@ -61,6 +66,8 @@ pub struct AdminClient {
     /// or `https://host` for a single implicit feed).
     feed_url: String,
     key: String,
+    /// The feed's name, for the confirmation line, when it is worth saying.
+    feed: Option<String>,
 }
 
 impl std::fmt::Debug for AdminClient {
@@ -124,7 +131,17 @@ impl AdminClient {
             http: builder.build()?,
             feed_url: feed_url.trim_end_matches('/').to_string(),
             key: key.to_string(),
+            feed: None,
         })
+    }
+
+    /// Name the feed in the line [`Self::run`] returns ("approved A 1.0.0
+    /// in feed stable"): with several feeds, which one was meant is the
+    /// thing most likely to be wrong.
+    #[must_use]
+    pub fn naming_feed(mut self, feed: &str) -> Self {
+        self.feed = Some(feed.to_string());
+        self
     }
 
     /// Apply `action` to `id` `version` and say, in one line, what happened.
@@ -167,7 +184,13 @@ impl AdminClient {
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
-        Ok(describe(action, id, version, location))
+        Ok(describe(
+            action,
+            id,
+            version,
+            location,
+            self.feed.as_deref(),
+        ))
     }
 
     /// Fetch the package's admin page and the CSRF token it carries.
@@ -270,8 +293,10 @@ fn extract_csrf(page: &str) -> Option<String> {
 
 /// One line on what the action did. After a promotion the server's redirect
 /// says how the version arrived in the target feed (added, pending there, or
-/// already there); a server that does not say so gets the plain line.
-fn describe(action: Action, id: &str, version: &str, location: &str) -> String {
+/// already there); after another action, whether the version already was in
+/// that state (`same=1`), which is then said rather than a change claimed. A
+/// server that says neither gets the plain line.
+fn describe(action: Action, id: &str, version: &str, location: &str, feed: Option<&str>) -> String {
     let query = location.split_once('?').map_or("", |(_, q)| q);
     let field = |name: &str| {
         query
@@ -299,7 +324,14 @@ fn describe(action: Action, id: &str, version: &str, location: &str) -> String {
             return format!("promoted {id} {version} to {target}");
         }
     }
-    format!("{} {id} {version}", action.past_tense())
+    let place = feed.map(|f| format!(" in feed {f}")).unwrap_or_default();
+    if field("done").as_deref() == Some(action.route()) && field("same").is_some() {
+        return format!(
+            "{id} {version} was already {}{place}; nothing changed",
+            action.past_tense()
+        );
+    }
+    format!("{} {id} {version}{place}", action.past_tense())
 }
 
 #[cfg(test)]
@@ -335,7 +367,8 @@ mod tests {
                 Action::Promote,
                 "A",
                 "1.0.0",
-                &format!("{base}&added=0&pending=1&present=0")
+                &format!("{base}&added=0&pending=1&present=0"),
+                None
             ),
             "promoted A 1.0.0 to stable; it is pending there until approved \
              (yanuget admin --feed stable approve A 1.0.0)"
@@ -345,7 +378,8 @@ mod tests {
                 Action::Promote,
                 "A",
                 "1.0.0",
-                &format!("{base}&added=0&pending=0&present=1")
+                &format!("{base}&added=0&pending=0&present=1"),
+                None
             ),
             "stable already holds A 1.0.0; nothing changed there"
         );
@@ -354,18 +388,72 @@ mod tests {
                 Action::Promote,
                 "A",
                 "1.0.0",
-                &format!("{base}&added=1&pending=0&present=0")
+                &format!("{base}&added=1&pending=0&present=0"),
+                None
             ),
             "promoted A 1.0.0 to stable"
         );
         // A server that only redirects back to the page.
         assert_eq!(
-            describe(Action::Promote, "A", "1.0.0", "/dev/admin/packages/a"),
+            describe(Action::Promote, "A", "1.0.0", "/dev/admin/packages/a", None),
             "promoted A 1.0.0"
         );
         assert_eq!(
-            describe(Action::Approve, "A", "1.0.0", "/stable/admin/packages/a"),
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                "/stable/admin/packages/a",
+                None
+            ),
             "approved A 1.0.0"
+        );
+    }
+
+    /// `P1-10`: an action that changed nothing says so, and the line names
+    /// the feed when the client was told which one it is.
+    #[test]
+    fn an_action_that_changed_nothing_says_so() {
+        let page = "/stable/admin/packages/a";
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=approve&v=1.0.0"),
+                Some("stable")
+            ),
+            "approved A 1.0.0 in feed stable"
+        );
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=approve&v=1.0.0&same=1"),
+                Some("stable")
+            ),
+            "A 1.0.0 was already approved in feed stable; nothing changed"
+        );
+        assert_eq!(
+            describe(
+                Action::Pin,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=pin&v=1.0.0&same=1"),
+                None
+            ),
+            "A 1.0.0 was already pinned; nothing changed"
+        );
+        assert_eq!(
+            describe(
+                Action::Relist,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=relist&v=1.0.0"),
+                None
+            ),
+            "listed A 1.0.0"
         );
     }
 }

@@ -24,6 +24,13 @@ pub(super) async fn push_package(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Response> {
+    // Where the version is approved, for the warning on a gated feed: the
+    // address the pusher reached this server at.
+    let admin_page = state
+        .feed
+        .admin
+        .is_enabled()
+        .then(|| state.url_builder(request.headers()).base().to_string());
     let (temp, summary) = receive_push(&state, request).await?;
 
     let options = IndexOptions {
@@ -94,7 +101,12 @@ pub(super) async fn push_package(
                 Err(e) => tracing::error!(id = %result.id, error = %e, "prune-on-push failed"),
             }
         }
-        Ok(push_warnings(&state.feed.name, &result, pruned))
+        Ok(push_warnings(
+            &state.feed.name,
+            admin_page.as_deref(),
+            &result,
+            pruned,
+        ))
     })
     .await?;
 
@@ -110,15 +122,26 @@ pub(super) async fn push_package(
     Ok(response)
 }
 
-/// What a person who pushed `result` to `feed` should know beyond "created".
-fn push_warnings(feed: &str, result: &indexing::IndexResult, pruned: usize) -> Vec<String> {
+/// What a person who pushed `result` to `feed` should know beyond "created",
+/// each with what they can do about it: where the version is approved (the
+/// feed's address, `feed_base`, when it has an admin area), and what a
+/// license flag means for the version and how to clear it.
+fn push_warnings(
+    feed: &str,
+    feed_base: Option<&str>,
+    result: &indexing::IndexResult,
+    pruned: usize,
+) -> Vec<String> {
     let v = result.version.normalized();
     let id = &result.id;
     let mut warnings = Vec::new();
     if result.pending {
+        let place = feed_base
+            .map(|base| format!(" at {base}/admin/packages/{}", id.to_lowercase()))
+            .unwrap_or_default();
         warnings.push(format!(
             "{id} {v} is pending in feed {feed}: clients will not see it until an admin \
-             approves it."
+             approves it{place}."
         ));
     }
     if let Some(reason) = &result.flag_reason {
@@ -134,7 +157,9 @@ fn push_warnings(feed: &str, result: &indexing::IndexResult, pruned: usize) -> V
             })
             .collect();
         warnings.push(format!(
-            "{id} {v} was flagged by the license policy of feed {feed}: {reason}"
+            "{id} {v} was flagged by the license policy of feed {feed}: {reason}. The \
+             version was accepted, and an admin may still disable it; to pass the policy, \
+             publish it under an allowed license."
         ));
     }
     if pruned > 0 {
@@ -381,13 +406,49 @@ mod tests {
             pending: false,
             flag_reason: Some("MIT\nÄ\u{7f}".into()),
         };
-        let warnings = push_warnings("dev", &result, 0);
-        assert_eq!(
-            warnings,
-            ["Pkg 1.0.0 was flagged by the license policy of feed dev: MIT???"]
+        let warnings = push_warnings("dev", None, &result, 0);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0]
+                .starts_with("Pkg 1.0.0 was flagged by the license policy of feed dev: MIT???"),
+            "{}",
+            warnings[0]
         );
         for warning in &warnings {
             assert!(HeaderValue::from_str(warning).is_ok(), "{warning:?}");
         }
+    }
+
+    /// `P1-11`: each warning says what the pusher can do: where the version
+    /// is approved, and what a license flag means and how to clear it.
+    #[test]
+    fn push_warnings_say_what_can_be_done() {
+        let result = indexing::IndexResult {
+            id: "Gpl.Thing".into(),
+            version: crate::version::NuGetVersion::parse("1.0.0").unwrap(),
+            pending: true,
+            flag_reason: Some("license \"GPL-3.0-only\" is not allowed".into()),
+        };
+        let warnings = push_warnings("stable", Some("https://nuget.test/stable"), &result, 0);
+        assert_eq!(
+            warnings[0],
+            "Gpl.Thing 1.0.0 is pending in feed stable: clients will not see it until an \
+             admin approves it at https://nuget.test/stable/admin/packages/gpl.thing."
+        );
+        assert!(
+            warnings[1].ends_with(
+                "The version was accepted, and an admin may still disable it; to pass the \
+                 policy, publish it under an allowed license."
+            ),
+            "{}",
+            warnings[1]
+        );
+        // A feed without an admin area has no page to point at.
+        let warnings = push_warnings("stable", None, &result, 0);
+        assert!(
+            warnings[0].ends_with("until an admin approves it."),
+            "{}",
+            warnings[0]
+        );
     }
 }

@@ -12,7 +12,7 @@ Commands:
   healthcheck  Exit 0 if the local server is ready, 1 if not
   backup       Back up database, packages and TLS pair while the server runs
   restore      Restore a backup into the data directory (server stopped)
-  admin        Promote, approve, enable, disable, pin, unpin or delete a version
+  admin        Promote, approve, enable, disable, pin, unpin, relist or delete a version
   config       Work with the configuration (config check)
   feeds        Rename or remove what a feed no longer configured left behind
   help         Print help for the server or a command
@@ -146,7 +146,7 @@ server to a new host with them, are described in
 
 ## `yanuget admin`
 
-Promotes, approves, enables, disables, pins, unpins or deletes a version through
+Promotes, approves, enables, disables, pins, unpins, relists or deletes a version through
 a running server's admin area, from a shell or a pipeline:
 
 ```bash

@@ -330,6 +330,8 @@ pub enum AdminFilter {
     Pending,
     /// Those with a version a policy check flagged.
     Flagged,
+    /// Those with a version an admin disabled.
+    Disabled,
 }
 
 impl AdminFilter {
@@ -339,6 +341,7 @@ impl AdminFilter {
             "all" => Some(Self::All),
             "pending" => Some(Self::Pending),
             "flagged" => Some(Self::Flagged),
+            "disabled" => Some(Self::Disabled),
             _ => None,
         }
     }
@@ -349,19 +352,23 @@ impl AdminFilter {
             Self::All => "all",
             Self::Pending => "pending",
             Self::Flagged => "flagged",
+            Self::Disabled => "disabled",
         }
     }
 }
 
 /// One package on the admin dashboard: how many versions the feed holds,
-/// whatever their state, and how many of them are pending or flagged.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// whatever their state, and how many of them are pending, flagged,
+/// disabled or pinned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdminPackageSummary {
     /// The id as published.
     pub id: String,
     pub versions: i64,
     pub pending: i64,
     pub flagged: i64,
+    pub disabled: i64,
+    pub pinned: i64,
 }
 
 /// A page of the admin dashboard, and how many packages each filter has.
@@ -374,6 +381,8 @@ pub struct AdminOverview {
     pub pending: i64,
     /// Ids with at least one flagged version.
     pub flagged: i64,
+    /// Ids with at least one disabled version.
+    pub disabled: i64,
 }
 
 impl AdminOverview {
@@ -383,6 +392,7 @@ impl AdminOverview {
             AdminFilter::All => self.total,
             AdminFilter::Pending => self.pending,
             AdminFilter::Flagged => self.flagged,
+            AdminFilter::Disabled => self.disabled,
         }
     }
 }

@@ -95,7 +95,7 @@ pub fn detail_page(
     // long id may break after any of its dots, which is where it reads best.
     let main = format!(
         "<nav class=\"crumbs\" aria-label=\"Breadcrumb\">\
-         <a href=\"{packages}\">Packages</a> <span aria-hidden=\"true\">/</span> <span>{id}</span></nav>\
+         <a href=\"{packages}\">Packages</a> <span aria-hidden=\"true\">/</span> <span>{id_breaks}</span></nav>\
          <section class=\"label\" aria-labelledby=\"pkg\"><div class=\"label-head\">{icon}\
          <h1 class=\"title\" id=\"pkg\">{id_breaks}</h1>{manage}</div>\
          <dl class=\"fields\">{fields}</dl></section>\
@@ -265,6 +265,10 @@ fn render_install(urls: &UrlBuilder, p: &Package, primary_client: &str) -> Strin
 /// text is unchanged, tokens are rejoined with the spaces they were split on,
 /// and spans add no whitespace, so the copy button (`innerText`) still puts
 /// exactly the command on the clipboard.
+///
+/// A long package id (`Contoso.Platform.Infrastructure.Messaging…`) broke
+/// mid-word on a phone; every other token may break after a dot instead, as
+/// the page heading does. `<wbr>` adds no text either.
 pub(super) fn command_html(cmd: &str) -> String {
     let tokens: Vec<&str> = cmd.split(' ').collect();
     let mut parts = Vec::with_capacity(tokens.len());
@@ -282,8 +286,10 @@ pub(super) fn command_html(cmd: &str) -> String {
                 i += 1;
             }
             parts.push(format!("<span class=\"nw\">{}</span>", escape_html(&kept)));
-        } else {
+        } else if token.contains("://") {
             parts.push(escape_html(token));
+        } else {
+            parts.push(escape_html(token).replace('.', ".<wbr>"));
         }
         i += 1;
     }
@@ -581,6 +587,16 @@ mod tests {
         // The helper keeps a lone flag, and the value after it, intact.
         assert_eq!(text_of(&command_html("a -n b --x")), "a -n b --x");
         assert_eq!(text_of(&command_html("a  b")), "a  b");
+        // A long id may break after its dots; the text stays the command.
+        let long = command_html("choco install Contoso.Platform.Messaging --version 1.0.0");
+        assert!(
+            long.contains("Contoso.<wbr>Platform.<wbr>Messaging"),
+            "{long}"
+        );
+        assert_eq!(
+            text_of(&long),
+            "choco install Contoso.Platform.Messaging --version 1.0.0"
+        );
     }
 
     #[test]
