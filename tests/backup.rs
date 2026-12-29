@@ -758,3 +758,49 @@ async fn attached_files_and_symbols_are_backed_up_checked_and_restored() {
     want.sort();
     assert_eq!(missing, want);
 }
+
+/// `P2-4`: the restore plan counts the live versions as `backup` counts
+/// them, one per id and version, and the feed entries apart: a version in
+/// two feeds is one version and two entries.
+#[tokio::test]
+async fn backup_and_the_restore_plan_count_versions_alike() {
+    let live = tempfile::tempdir().unwrap();
+    let two_feeds = || {
+        let mut config = config_for(live.path());
+        config.feeds = ["a", "b"]
+            .into_iter()
+            .map(|name| yanuget::config::FeedConfig {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
+        config
+    };
+    let base = serve(two_feeds()).await;
+    for feed in ["a", "b"] {
+        put(
+            &base,
+            &format!("/{feed}/api/v2/package"),
+            build_nupkg("Alpha", "1.0.0"),
+        )
+        .await;
+    }
+    put(&base, "/a/api/v2/package", build_nupkg("Beta", "1.0.0")).await;
+
+    let backups = tempfile::tempdir().unwrap();
+    let summary = yanuget::backup::backup(&two_feeds(), backups.path(), hidden())
+        .await
+        .unwrap();
+    assert_eq!(summary.manifest.packages, 2);
+    assert_eq!(summary.manifest.yanuget_version, yanuget::VERSION);
+
+    let plan = yanuget::backup::plan_restore(&two_feeds(), backups.path())
+        .await
+        .unwrap()
+        .expect("the live data is there");
+    assert_eq!(plan.live_versions, summary.manifest.packages);
+    assert_eq!(plan.live_entries, 3);
+    assert_eq!(plan.backup.packages, summary.manifest.packages);
+    assert!(plan.lost.is_empty());
+    assert!(plan.unreadable.is_none());
+}

@@ -800,6 +800,7 @@ async fn restore_stops_while_the_data_lock_is_held() {
         "{said}"
     );
     assert!(said.contains("  Backed.Up 2.0.0 (kept)\n"), "{said}");
+    assert!(said.contains("The backup is from "), "{said}");
     assert!(said.contains("--yes"), "{said}");
     assert!(!said.contains("1.0.0 (kept)"), "{said}");
     let still = spawn_feeds(|c| {
@@ -823,6 +824,78 @@ async fn restore_stops_while_the_data_lock_is_held() {
     })
     .await;
     assert_eq!(offered(&after, "/kept", "backed.up").await, ["1.0.0"]);
+}
+
+/// `T2-1`: a damaged or empty database is what a backup is restored over.
+/// `restore --force` says it cannot list what it holds, and replaces it.
+#[tokio::test]
+async fn restore_replaces_a_database_it_cannot_read() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().to_path_buf();
+    let server = spawn_feeds(|c| {
+        c.data_dir = path.clone();
+        c.feeds = vec![feed("kept")];
+    })
+    .await;
+    assert_eq!(
+        push(&server, "/kept", build_nupkg("Backed.Up", "1.0.0", b"b")).await,
+        reqwest::StatusCode::CREATED
+    );
+    let backup = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        data_dir: path.clone(),
+        ..Config::default()
+    };
+    config.feeds = vec![feed("kept")];
+    yanuget::backup::backup(
+        &config,
+        backup.path(),
+        indicatif::ProgressDrawTarget::hidden(),
+    )
+    .await
+    .unwrap();
+    server.stop().await;
+
+    let free = silent_port().await;
+    let source = backup.path().to_string_lossy().into_owned();
+    let db = path.join("yanuget.db");
+    let garbage: Vec<u8> = (0..4096u32).map(|i| (i * 7919 % 251) as u8).collect();
+    for (what, bytes) in [("garbage", garbage), ("empty", Vec::new())] {
+        std::fs::write(&db, &bytes).unwrap();
+        for sidecar in ["yanuget.db-wal", "yanuget.db-shm"] {
+            let _ = std::fs::remove_file(path.join(sidecar));
+        }
+        // Asked first, like any restore over data.
+        let asked = yanuget(&path, &["kept"], free, &["restore", &source, "--force"]).await;
+        assert!(!asked.status.success(), "{what}: {}", text(&asked));
+        let said = text(&asked);
+        assert!(
+            said.contains("The live database could not be read ("),
+            "{what}: {said}"
+        );
+        assert!(said.contains("--yes"), "{what}: {said}");
+        assert_eq!(std::fs::read(&db).unwrap(), bytes, "{what}: untouched");
+
+        let restored = yanuget(
+            &path,
+            &["kept"],
+            free,
+            &["restore", &source, "--force", "--yes"],
+        )
+        .await;
+        assert!(restored.status.success(), "{what}: {}", text(&restored));
+        let after = spawn_feeds(|c| {
+            c.data_dir = path.clone();
+            c.feeds = vec![feed("kept")];
+        })
+        .await;
+        assert_eq!(
+            offered(&after, "/kept", "backed.up").await,
+            ["1.0.0"],
+            "{what}"
+        );
+        after.stop().await;
+    }
 }
 
 /// The other direction: while an offline command holds the lock, a server

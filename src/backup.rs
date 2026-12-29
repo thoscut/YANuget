@@ -131,10 +131,20 @@ pub struct RestoreSummary {
 pub struct RestorePlan {
     /// Where the data that would be replaced is (see [`target`]).
     pub existing: Vec<String>,
-    /// Feed memberships the live database holds.
+    /// The backup's manifest: when it was taken, and how much it holds.
+    pub backup: Manifest,
+    /// Package versions the live database holds, counted as `backup` counts
+    /// them (one per id and version, whatever feeds it is in).
     pub live_versions: u64,
-    /// The ones the backup does not have, which the restore takes away.
+    /// Feed memberships the live database holds: a version in two feeds is
+    /// two.
+    pub live_entries: u64,
+    /// The memberships the backup does not have, which the restore takes away.
     pub lost: Vec<LostVersion>,
+    /// Why the live database could not be read, when it could not: a damaged
+    /// or empty file is what a backup is restored over, so it does not stop
+    /// the restore; it only leaves nothing to list.
+    pub unreadable: Option<String>,
 }
 
 /// A version in one feed that the live data has and the backup does not.
@@ -153,8 +163,11 @@ impl std::fmt::Display for LostVersion {
 
 /// Compare the live data `config` describes with the backup in `src`.
 /// `None` when there is no live data, so restoring replaces nothing.
+///
+/// A backup that cannot be read is an error; a live database that cannot be
+/// read is not (see [`RestorePlan::unreadable`]).
 pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<RestorePlan>> {
-    read_manifest(src)?;
+    let backup = read_manifest(src)?;
     let backup_db = src.join(DATABASE);
     if !backup_db.is_file() {
         bail!("{} is missing from the backup", backup_db.display());
@@ -163,19 +176,25 @@ pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<
     if existing.is_empty() {
         return Ok(None);
     }
-    let live_db = PathBuf::from(config.database_path());
-    let live = if live_db.is_file() {
-        memberships(&live_db, false).await?
-    } else {
-        Vec::new()
-    };
-    let backed_up: HashSet<(String, String, String)> = memberships(&backup_db, true)
+    let backed_up: HashSet<(String, String, String)> = contents(&backup_db, true)
         .await?
+        .memberships
         .into_iter()
         .map(|m| (m.feed, m.lower_id, m.normalized_version))
         .collect();
-    let live_versions = live.len() as u64;
+    let live_db = PathBuf::from(config.database_path());
+    let live = if live_db.is_file() {
+        contents(&live_db, false).await
+    } else {
+        Ok(Contents::default())
+    };
+    let (live, unreadable) = match live {
+        Ok(live) => (live, None),
+        Err(e) => (Contents::default(), Some(format!("{e:#}"))),
+    };
+    let live_entries = live.memberships.len() as u64;
     let lost = live
+        .memberships
         .into_iter()
         .filter(|m| {
             !backed_up.contains(&(
@@ -192,9 +211,21 @@ pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<
         .collect();
     Ok(Some(RestorePlan {
         existing,
-        live_versions,
+        backup,
+        live_versions: live.versions,
+        live_entries,
         lost,
+        unreadable,
     }))
+}
+
+/// What a database holds, as a restore plan compares it.
+#[derive(Default)]
+struct Contents {
+    /// Package versions (rows of `packages`), as a backup's manifest counts them.
+    versions: u64,
+    /// Every version in every feed.
+    memberships: Vec<Membership>,
 }
 
 struct Membership {
@@ -205,12 +236,12 @@ struct Membership {
     version: String,
 }
 
-/// Every version in every feed of the database at `path`. The live database
+/// The versions in the database at `path`, and every feed each is in. The live database
 /// is opened as the server opens it, so a write-ahead log an unclean stop
 /// left is read too (a read-only connection cannot do that without its
 /// shared-memory file); the backup's has none, and may be on a read-only
 /// mount.
-async fn memberships(path: &Path, read_only: bool) -> anyhow::Result<Vec<Membership>> {
+async fn contents(path: &Path, read_only: bool) -> anyhow::Result<Contents> {
     let mut conn = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(false)
@@ -246,7 +277,14 @@ async fn memberships(path: &Path, read_only: bool) -> anyhow::Result<Vec<Members
             m.normalized_version.clone(),
         )
     });
-    Ok(versions)
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM packages")
+        .fetch_one(&mut conn)
+        .await
+        .with_context(|| format!("counting the versions in {}", path.display()))?;
+    Ok(Contents {
+        versions: count as u64,
+        memberships: versions,
+    })
 }
 
 /// The live data a restore would replace: the database and a package store
@@ -410,7 +448,9 @@ pub async fn backup(
 
     let manifest = Manifest {
         format: FORMAT,
-        yanuget_version: env!("CARGO_PKG_VERSION").to_string(),
+        // With the commit when built from a checkout (`K1-10`): the manifest
+        // is what an operator quotes when a restore goes wrong.
+        yanuget_version: crate::VERSION.to_string(),
         created,
         packages: stats,
         files: tree.files + kept.len() as u64,

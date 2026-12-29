@@ -196,8 +196,24 @@ impl std::fmt::Debug for MigrateArgs {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+async fn main() -> std::process::ExitCode {
+    match run(Cli::parse()).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        // A "no" at a prompt is said as it is, without the "Error:" that
+        // would blame the careful answer.
+        Err(e) if e.is::<Cancelled>() => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+        // As `main` returning the error prints it.
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Some(Command::Migrate(args)) => run_migrate(cli.config.as_deref(), *args).await,
         Some(Command::Healthcheck) => run_healthcheck(cli.config.as_deref()).await,
@@ -669,7 +685,7 @@ async fn run_restore(config_path: Option<&str>, args: RestoreArgs) -> anyhow::Re
     let _data_lock = refuse_while_serving(&config, "restoring").await?;
     if args.force {
         if let Some(plan) = yanuget::backup::plan_restore(&config, &args.src).await? {
-            eprint!("{}", describe_restore_plan(&plan));
+            eprint!("{}", describe_restore_plan(&plan, yanuget::time::now()));
             confirm_restore(args.yes)?;
         }
     }
@@ -693,30 +709,82 @@ async fn run_restore(config_path: Option<&str>, args: RestoreArgs) -> anyhow::Re
 }
 
 /// What `restore --force` is about to replace, by name: "2 removed" after
-/// the fact said nothing about which versions were gone.
-fn describe_restore_plan(plan: &yanuget::backup::RestorePlan) -> String {
+/// the fact said nothing about which versions were gone. It leads with how
+/// old the backup is, the one fact that shows the wrong directory was picked,
+/// and counts versions the way `backup` and the line after a restore do.
+fn describe_restore_plan(plan: &yanuget::backup::RestorePlan, now: jiff::Timestamp) -> String {
     use std::fmt::Write as _;
     /// Enough to see what is at stake; the count says how many more.
     const SHOWN: usize = 20;
+    /// A backup older than this is pointed out.
+    const OLD: i64 = 7 * 24 * 3600;
+    let versions = |n: u64| format!("{n} package version{}", if n == 1 { "" } else { "s" });
     let mut out = format!(
         "The target already holds data ({}).\n",
         plan.existing.join(", ")
     );
-    let held = plan.live_versions;
-    let held = format!("{held} package version{}", if held == 1 { "" } else { "s" });
+    let backup = &plan.backup;
+    let age = now.as_second() - backup.created.as_second();
+    let _ = writeln!(
+        out,
+        "The backup is from {} ({} ago) and holds {}.",
+        backup.created.strftime("%Y-%m-%d %H:%M UTC"),
+        describe_age(age),
+        versions(backup.packages),
+    );
+    if age > OLD {
+        let _ = writeln!(
+            out,
+            "That is more than a week old; check that it is the backup you mean."
+        );
+    }
+    let _ = writeln!(
+        out,
+        "Everything done since then is undone: pushes, approvals, pins, disabled and \
+         promoted versions, attached files."
+    );
+    if let Some(reason) = &plan.unreadable {
+        let _ = writeln!(
+            out,
+            "The live database could not be read ({reason}); its versions cannot be \
+             listed, and everything in it is replaced."
+        );
+        return out;
+    }
+    // A version in two feeds is one version, as `backup` counts it, and two
+    // entries; what is lost is counted in entries, since that is what the
+    // list names.
+    let (held, unit) = if plan.live_entries == plan.live_versions {
+        (versions(plan.live_versions), None)
+    } else {
+        let entries = plan.live_entries;
+        (
+            format!(
+                "{} ({entries} feed entr{})",
+                versions(plan.live_versions),
+                if entries == 1 { "y" } else { "ies" }
+            ),
+            Some(()),
+        )
+    };
     match plan.lost.len() {
         0 => {
             let _ = writeln!(
                 out,
-                "It holds {held}, all of them in the backup too; each goes back to its \
-                 state in the backup."
+                "It holds {held}; all of them are in the backup, and changes to them \
+                 since the backup are lost."
             );
         }
         lost => {
+            let what = match (unit, lost) {
+                (None, 1) => "1 is".to_string(),
+                (None, n) => format!("{n} are"),
+                (Some(()), 1) => "1 feed entry is".to_string(),
+                (Some(()), n) => format!("{n} feed entries are"),
+            };
             let _ = writeln!(
                 out,
-                "It holds {held}; {lost} {} not in the backup and will be lost:",
-                if lost == 1 { "is" } else { "are" }
+                "It holds {held}; {what} not in the backup and will be lost:"
             );
             for version in plan.lost.iter().take(SHOWN) {
                 let _ = writeln!(out, "  {version}");
@@ -728,6 +796,36 @@ fn describe_restore_plan(plan: &yanuget::backup::RestorePlan) -> String {
     }
     out
 }
+
+/// How long ago something was, in the two largest units that matter: "3 h
+/// 12 min", "5 days 2 h". A time ahead of this clock counts as now.
+fn describe_age(seconds: i64) -> String {
+    let s = seconds.max(0);
+    let (days, hours, minutes) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60);
+    let plural = |n: i64| if n == 1 { "" } else { "s" };
+    if days > 0 {
+        format!("{days} day{} {hours} h", plural(days))
+    } else if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else if minutes > 0 {
+        format!("{minutes} min")
+    } else {
+        "less than a minute".to_string()
+    }
+}
+
+/// The operator said no at the prompt: not a failure to report as an error,
+/// though the exit status is still 1, so a script sees that nothing happened.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cancelled; nothing was changed.")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 /// Go on with a restore over existing data only when told to: `--yes`, or a
 /// "y" typed at the prompt. Without a terminal to ask on, it stops.
@@ -746,7 +844,7 @@ fn confirm_restore(yes: bool) -> anyhow::Result<()> {
     if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         Ok(())
     } else {
-        anyhow::bail!("restore cancelled; nothing was changed")
+        Err(Cancelled.into())
     }
 }
 
@@ -1482,5 +1580,121 @@ mod tests {
             healthcheck_url(&bound),
             "https://10.1.2.3:5000/health/ready"
         );
+    }
+
+    fn plan(
+        created: &str,
+        backed_up: u64,
+        live: (u64, u64),
+        lost: &[&str],
+        unreadable: Option<&str>,
+    ) -> yanuget::backup::RestorePlan {
+        yanuget::backup::RestorePlan {
+            existing: vec!["/d/yanuget.db".into()],
+            backup: yanuget::backup::Manifest {
+                format: 1,
+                yanuget_version: "0.11.0".into(),
+                created: created.parse().unwrap(),
+                packages: backed_up,
+                files: 0,
+                bytes: 0,
+                missing: Vec::new(),
+                tls: false,
+            },
+            live_versions: live.0,
+            live_entries: live.1,
+            lost: lost
+                .iter()
+                .map(|v| yanuget::backup::LostVersion {
+                    feed: "dev".into(),
+                    id: "Foo".into(),
+                    version: v.to_string(),
+                })
+                .collect(),
+            unreadable: unreadable.map(str::to_string),
+        }
+    }
+
+    /// `P2-3`: the prompt says how old the backup is and that what was done
+    /// since is undone, also when no version is missing from it.
+    #[test]
+    fn the_restore_prompt_says_when_the_backup_is_from() {
+        let now: jiff::Timestamp = "2026-12-29T15:53:30Z".parse().unwrap();
+        let said = describe_restore_plan(&plan("2026-12-29T12:41:00Z", 4, (4, 4), &[], None), now);
+        assert!(
+            said.contains(
+                "The backup is from 2026-12-29 12:41 UTC (3 h 12 min ago) and holds 4 package versions."
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("approvals, pins, disabled and promoted versions"),
+            "{said}"
+        );
+        assert!(
+            said.contains("It holds 4 package versions; all of them are in the backup, and changes to them since the backup are lost."),
+            "{said}"
+        );
+        assert!(!said.contains("goes back to its state"), "{said}");
+        assert!(!said.contains("more than a week"), "{said}");
+
+        let old = describe_restore_plan(&plan("2026-12-01T12:00:00Z", 4, (4, 4), &[], None), now);
+        assert!(old.contains("(28 days 3 h ago)"), "{old}");
+        assert!(old.contains("more than a week old"), "{old}");
+    }
+
+    /// `P2-4`: versions are counted as `backup` counts them; feed entries,
+    /// which the lost list names, are counted apart.
+    #[test]
+    fn the_restore_prompt_counts_versions_as_backup_does() {
+        let now: jiff::Timestamp = "2026-12-29T13:00:00Z".parse().unwrap();
+        let said = describe_restore_plan(
+            &plan("2026-12-29T12:41:00Z", 4, (5, 7), &["3.0.0"], None),
+            now,
+        );
+        assert!(
+            said.contains(
+                "It holds 5 package versions (7 feed entries); 1 feed entry is not in the backup and will be lost:\n  Foo 3.0.0 (dev)\n"
+            ),
+            "{said}"
+        );
+        let same = describe_restore_plan(
+            &plan("2026-12-29T12:41:00Z", 1, (2, 2), &["3.0.0"], None),
+            now,
+        );
+        assert!(
+            same.contains("It holds 2 package versions; 1 is not in the backup and will be lost:"),
+            "{same}"
+        );
+    }
+
+    /// `T2-1`: a live database that cannot be read is said so, not listed.
+    #[test]
+    fn the_restore_prompt_names_an_unreadable_database() {
+        let now: jiff::Timestamp = "2026-12-29T13:00:00Z".parse().unwrap();
+        let said = describe_restore_plan(
+            &plan(
+                "2026-12-29T12:41:00Z",
+                4,
+                (0, 0),
+                &[],
+                Some("file is not a database"),
+            ),
+            now,
+        );
+        assert!(
+            said.contains("The live database could not be read (file is not a database); its versions cannot be listed, and everything in it is replaced."),
+            "{said}"
+        );
+        assert!(!said.contains("It holds"), "{said}");
+    }
+
+    #[test]
+    fn ages_are_said_in_two_units() {
+        assert_eq!(describe_age(-5), "less than a minute");
+        assert_eq!(describe_age(59), "less than a minute");
+        assert_eq!(describe_age(60), "1 min");
+        assert_eq!(describe_age(3600 + 120), "1 h 2 min");
+        assert_eq!(describe_age(86_400 + 7200), "1 day 2 h");
     }
 }
