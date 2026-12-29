@@ -179,9 +179,22 @@ cannot be replayed into the restored one. The database is then opened the way
 the server opens it, which brings a backup taken by an older version up to the
 current schema.
 
-By default the target must be empty. To replace existing data, pass `--force`:
-the database is replaced, and the package store is made to match the backup
-exactly, which **deletes files the backup does not have**. Every file is copied
+By default the target must be empty, and `restore` stops when it is not. To
+replace existing data, run it again with `--force`: the database is replaced,
+and the package store is made to match the backup exactly, which **deletes
+versions the backup does not have**, such as those pushed after it was taken.
+Before it changes anything, `--force` lists them:
+
+```text
+The target already holds data (/var/lib/yanuget/yanuget.db, /var/lib/yanuget/packages).
+It holds 4 package versions; 1 is not in the backup and will be lost:
+  Contoso.Utils 1.2.0 (dev)
+Replace it with the backup? [y/N]
+```
+
+It asks on a terminal; without one (a script, `docker run` without `-it`) it
+stops there, and `--yes` goes on without asking. Push a lost version again
+afterwards, or take a fresh backup first if it should be kept. Every file is copied
 from the backup, even one that already has the same size and modification
 time, so a live file damaged in place is replaced too. A backup inside the
 package store, or one containing it, is refused.
@@ -218,7 +231,7 @@ configuration but publishes no ports:
 
 ```bash
 docker compose stop yanuget
-docker compose run --rm --no-deps yanuget restore --force /backup
+docker compose run --rm --no-deps yanuget restore /backup
 docker compose start yanuget
 ```
 
@@ -226,16 +239,19 @@ Stop the service first. From 0.10.0 on the restore refuses while a server
 holds the [data lock](cli.md#offline-commands-and-a-running-server) on the
 volume, but an older release's image, the one you use to roll back an upgrade,
 only looks for a server on its own loopback address, and in a one-off
-container there is none to find. Leave out `--force` when restoring into a
-new, empty volume.
+container there is none to find. Into a volume that already holds data the
+restore stops and says so; add `--force` then, read the versions it lists as
+lost, and answer its question (`docker compose run` gives it a terminal).
+Releases up to 0.10.0 neither list nor ask: `--force` replaces the data
+straight away.
 
 Without Compose, the same with `docker run`, passing the configuration the
 server uses (its `-e`, `--env-file` and `YANUGET_CONFIG` mount) as well:
 
 ```bash
 docker stop yanuget
-docker run --rm -v yanuget-data:/data -v /srv/backup/yanuget:/backup \
-  ghcr.io/thoscut/yanuget:X.Y.Z restore --force /backup
+docker run --rm -it -v yanuget-data:/data -v /srv/backup/yanuget:/backup \
+  ghcr.io/thoscut/yanuget:X.Y.Z restore /backup
 docker start yanuget
 ```
 

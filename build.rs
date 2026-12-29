@@ -9,9 +9,12 @@
 //! So the embedded copy always lives in `$OUT_DIR/site`: the real site is copied
 //! there when mkdocs has run, and a tiny fully-offline placeholder is written
 //! there when it has not. The source tree is only ever read.
+//!
+//! It also works out the version the binary reports (see [`build_version`]).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const PLACEHOLDER: &str = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
@@ -29,6 +32,8 @@ or use an official release binary or container image, which ship the full docs.<
 </body></html>";
 
 fn main() {
+    build_version();
+
     // Cargo guarantees `OUT_DIR` for build scripts.
     let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR set by cargo");
     let staged = Path::new(&out_dir).join("site");
@@ -84,4 +89,87 @@ fn copy_tree(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).expect("copy docs file");
         }
     }
+}
+
+/// Set `YANUGET_VERSION`: the crate version, with the commit appended as
+/// build metadata (`0.10.0+48e5910`) when the build is not of a release tag.
+///
+/// Between releases every build of `main` called itself the last release,
+/// which made "0.10.0" in a bug report mean any of hundreds of commits.
+///
+/// A build counts as a release when CI says it is building a tag, or when the
+/// tag `v<version>` points at the commit being built. Everything else that
+/// fails — no `git`, no repository (a crates.io download, a Docker build
+/// context without `.git`), a repository that is not this crate's own — leaves
+/// the plain version. The script never fails the build over it.
+fn build_version() {
+    let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION set by cargo");
+    println!("cargo:rerun-if-env-changed=GITHUB_REF_TYPE");
+    let full = match build_commit(&version) {
+        Some(commit) => format!("{version}+{commit}"),
+        None => version,
+    };
+    println!("cargo:rustc-env=YANUGET_VERSION={full}");
+}
+
+/// The short hash of the commit being built, or `None` for a release build or
+/// when it cannot be told.
+fn build_commit(version: &str) -> Option<String> {
+    if std::env::var("GITHUB_REF_TYPE").is_ok_and(|t| t == "tag") {
+        return None;
+    }
+    let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR")?);
+    // A packaged crate carries this file. If it sits inside some other
+    // repository, that repository's commit says nothing about this build.
+    if manifest_dir.join(".cargo_vcs_info.json").exists() {
+        return None;
+    }
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&manifest_dir)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    // Only this crate's own repository.
+    let top = PathBuf::from(git(&["rev-parse", "--show-toplevel"])?);
+    if fs::canonicalize(&top).ok()? != fs::canonicalize(&manifest_dir).ok()? {
+        return None;
+    }
+    // A new commit, a checkout or a new tag changes these; rebuild then so
+    // the hash does not go stale. Only paths that exist: Cargo treats a
+    // missing one as changed on every build (see `main`).
+    for path in ["HEAD", "packed-refs", "refs/tags"] {
+        for dir in ["--git-dir", "--git-common-dir"] {
+            if let Some(file) = git(&["rev-parse", "--path-format=absolute", dir])
+                .map(|d| Path::new(&d).join(path))
+                .filter(|p| p.exists())
+            {
+                println!("cargo:rerun-if-changed={}", file.display());
+            }
+        }
+    }
+    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        if let Some(file) = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .map(|d| Path::new(&d).join(&branch))
+            .filter(|p| p.exists())
+        {
+            println!("cargo:rerun-if-changed={}", file.display());
+        }
+    }
+    let head = git(&["rev-parse", "HEAD"])?;
+    let tagged = git(&[
+        "rev-parse",
+        "-q",
+        "--verify",
+        &format!("refs/tags/v{version}^{{commit}}"),
+    ]);
+    if tagged.as_deref() == Some(head.as_str()) {
+        return None;
+    }
+    git(&["rev-parse", "--short", "HEAD"])
 }

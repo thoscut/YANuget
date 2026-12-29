@@ -347,8 +347,9 @@ systemctl start yanuget
 
 A rollback is a restore of the whole server, not just of the database: there is
 no database-only mode, and `--force` makes the package store match the backup
-exactly. The server returns to the state of the backup: **packages pushed
-since then are lost** (their files are removed from the store, and the restored
+exactly (after 0.10.0, it first lists the versions that will be lost and asks).
+The server returns to the state of the backup: **packages pushed since then are
+lost** (their files are removed from the store, and the restored
 database has no rows for them), and deletes, listing changes and promotions made
 since then are undone. Take the backup right before the upgrade, and decide on a
 rollback before clients push to the new version.

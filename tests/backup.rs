@@ -218,6 +218,24 @@ async fn restore_refuses_to_overwrite_data_unless_forced() {
         .to_string();
     assert!(err.contains("--force"), "{err}");
 
+    // What `restore --force` lists before it goes on: the versions the
+    // backup does not have.
+    let plan = yanuget::backup::plan_restore(&config_for(target.path()), backups.path())
+        .await
+        .unwrap()
+        .expect("the target holds data");
+    assert_eq!(plan.live_versions, 1);
+    let lost: Vec<String> = plan.lost.iter().map(ToString::to_string).collect();
+    assert_eq!(lost, ["Stale 9.0.0 (default)"]);
+    // An empty target has nothing to lose.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        yanuget::backup::plan_restore(&config_for(empty.path()), backups.path())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     let summary =
         yanuget::backup::restore(&config_for(target.path()), backups.path(), true, hidden())
             .await

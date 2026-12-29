@@ -31,13 +31,13 @@ pub async fn ensure_certificate(
 ) -> Result<TlsPaths> {
     if let Some((cert, key)) = configured {
         if !tokio::fs::try_exists(&cert).await.unwrap_or(false) {
-            return Err(Error::BadRequest(format!(
+            return Err(Error::Config(format!(
                 "TLS certificate not found: {}",
                 cert.display()
             )));
         }
         if !tokio::fs::try_exists(&key).await.unwrap_or(false) {
-            return Err(Error::BadRequest(format!(
+            return Err(Error::Config(format!(
                 "TLS key not found: {}",
                 key.display()
             )));
@@ -263,7 +263,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(err, Error::BadRequest(_)));
+        assert!(matches!(err, Error::Config(_)), "{err}");
     }
 
     fn write_pair(dir: &Path, name: &str, sans: &[&str]) -> (PathBuf, PathBuf) {

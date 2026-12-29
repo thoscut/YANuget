@@ -95,7 +95,7 @@ impl MirrorClient {
     }
 
     fn build_with(config: &MirrorConfig, env_proxy: bool, dns: &TestDns) -> Result<Self> {
-        let invalid = |msg: String| Error::BadRequest(format!("mirror: {msg}"));
+        let invalid = |msg: String| Error::Config(format!("mirror: {msg}"));
         config.validate()?;
         let upstream_origin = reqwest::Url::parse(&config.upstream)
             .ok()
