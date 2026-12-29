@@ -89,9 +89,8 @@ docker run -d --name yanuget -p 127.0.0.1:5000:5000 \
 `127.0.0.1:` keeps the try-out reachable from this machine only; drop it when
 others should connect, and give the server a long random push key then
 (`openssl rand -hex 24`): `change-me` is a placeholder anyone can read here.
-The server speaks HTTPS with a self-signed
-certificate from the first start (see [below](#from-source)); copy it out of the
-container to trust it:
+The server speaks HTTPS with a self-signed certificate from the first start
+(see [below](#from-source)); copy it out of the container to trust it:
 
 ```bash
 docker cp yanuget:/data/tls/cert.pem .
