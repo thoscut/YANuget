@@ -1,6 +1,6 @@
 [package]
 name = "yanuget"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.94"
 description = "YANuget — Yet Another NuGet server. A fast, streaming NuGet V3 server written in Rust, reimplementing BaGetter."
@@ -15,8 +15,9 @@ default-run = "yanuget"
 
 # The published crate is the source needed to build the server, nothing else.
 # `site/` is generated (and gitignored, so excluded anyway); this keeps CI
-# config and the end-to-end script out of every download.
-exclude = [".github/", "scripts/", "site/"]
+# config, the end-to-end script and the archived review reports out of every
+# download.
+exclude = [".github/", "scripts/", "site/", "reviews/"]
 
 [workspace]
 members = [".", "crates/yanuget-pkg", "crates/yanuget-internalize"]

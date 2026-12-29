@@ -80,16 +80,17 @@ code renders, not a mock-up that drifted.
 ### Container
 
 ```bash
-docker run -d --name yanuget -p 5000:5000 \
+docker run -d --name yanuget -p 127.0.0.1:5000:5000 \
   -e YANUGET_API_KEY=change-me \
   -v yanuget-data:/data \
   ghcr.io/thoscut/yanuget:latest
 ```
 
-`change-me` is a placeholder: for anything but a first try, use a long random
-key (`openssl rand -hex 24`). The server speaks HTTPS with a self-signed
-certificate from the first start (see [below](#from-source)); copy it out of the
-container to trust it:
+`127.0.0.1:` keeps the try-out reachable from this machine only; drop it when
+others should connect, and give the server a long random push key then
+(`openssl rand -hex 24`): `change-me` is a placeholder anyone can read here.
+The server speaks HTTPS with a self-signed certificate from the first start
+(see [below](#from-source)); copy it out of the container to trust it:
 
 ```bash
 docker cp yanuget:/data/tls/cert.pem .
@@ -98,19 +99,30 @@ docker cp yanuget:/data/tls/cert.pem .
 ### Pre-built binary
 
 Download the archive for your platform from the
-[latest release](https://github.com/thoscut/yanuget/releases/latest), verify it
-against `SHA256SUMS`, unpack it and start the server from the unpacked
-directory. On Linux or macOS:
+[latest release](https://github.com/thoscut/yanuget/releases/latest) together
+with `SHA256SUMS`, and check it (more ways, signatures included:
+[Verifying a release](SECURITY.md#verifying-a-release)):
 
 ```bash
-YANUGET_API_KEY=change-me ./yanuget
+sha256sum -c --ignore-missing SHA256SUMS     # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+On Windows, compare `(Get-FileHash <archive>).Hash` with the archive's line in
+`SHA256SUMS`. Unpack it and start the server from the unpacked directory, for
+a try-out on this machine only. On Linux or macOS:
+
+```bash
+YANUGET_HOST=127.0.0.1 YANUGET_API_KEY=change-me ./yanuget
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-$env:YANUGET_API_KEY = "change-me"; .\yanuget.exe
+$env:YANUGET_HOST = "127.0.0.1"; $env:YANUGET_API_KEY = "change-me"; .\yanuget.exe
 ```
+
+Leave out `YANUGET_HOST` when others should connect, and use a long random push
+key then.
 
 The data, and with it the certificate, goes to `data/` under the directory you
 started it from: `./data/tls/cert.pem` (`.\data\tls\cert.pem` on Windows).
@@ -135,7 +147,7 @@ the image.
 # Build (Rust 1.94+)
 cargo build --release
 
-# Run with an API key and a data directory
+# Run with a push key and a data directory
 YANUGET_API_KEY=change-me ./target/release/yanuget
 ```
 
@@ -162,7 +174,7 @@ Nothing will trust that certificate yet, and `dotnet nuget` and `choco` have no
   shows for Windows, macOS and Linux;
 - **turn TLS off for local work** — `YANUGET_TLS_ENABLED=false`, then use
   `http://localhost:5000` in the commands below. NuGet warns about an `http`
-  source, and from the .NET 10 SDK on refuses it (`NU1302`) unless the source
+  source, and recent .NET SDKs refuse it (`NU1302`) unless the source
   carries `allowInsecureConnections="true"` in `nuget.config`
   ([commands](docs/clients.md#plain-http-for-a-local-try-out)). Never for a
   server anyone else uses;
@@ -182,7 +194,6 @@ added there and not to every project on the machine:
 mkdir yanuget-try
 cd yanuget-try
 dotnet new nugetconfig
-dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget --configfile nuget.config
 ```
 
 No package at hand? Make one to try the feed with:
@@ -192,10 +203,11 @@ dotnet new classlib -n Contoso.Hello
 dotnet pack Contoso.Hello -o . -p:Version=1.0.0   # writes Contoso.Hello.1.0.0.nupkg
 ```
 
+Add the feed to that `nuget.config` and push the package:
+
 ```bash
-dotnet nuget push Contoso.Hello.1.0.0.nupkg \
-  --source yanuget \
-  --api-key change-me
+dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget --configfile nuget.config
+dotnet nuget push Contoso.Hello.1.0.0.nupkg --source yanuget --api-key change-me
 ```
 
 ### Restore from it
@@ -217,16 +229,54 @@ pending, and it appears only once an admin approves it.
 When you are done trying, nothing of the try-out needs to stay behind:
 
 ```bash
-docker rm -f yanuget && docker volume rm yanuget-data   # the server and its data
-                                                        # (a binary: stop it, delete its data/)
-cd ../.. && rm -rf yanuget-try                          # the projects and their nuget.config
-rm -rf ~/.nuget/packages/contoso.hello                  # the restored copy in NuGet's cache
+docker rm -f yanuget            # the server (a binary: stop it, delete its data/)
+docker volume rm yanuget-data   # and its data
+cd ../..
+rm -rf yanuget-try ~/.nuget/packages/contoso.hello   # the projects, and the copy in NuGet's cache
+```
+
+In PowerShell, the last line is:
+
+```powershell
+Remove-Item -Recurse -Force yanuget-try, "$env:USERPROFILE\.nuget\packages\contoso.hello"
 ```
 
 If you added the source without `--configfile`, remove it with
 `dotnet nuget remove source yanuget`. If you trusted the certificate, take it
 out again as [Removing the certificate](docs/clients.md#removing-the-certificate)
 shows; trust that stays behind outlives the server.
+
+---
+
+## Using YANuget with Chocolatey
+
+YANuget is primarily intended as a private [Chocolatey](https://chocolatey.org)
+feed. Chocolatey CLI v2+ speaks the NuGet v3 protocol, so point it at the
+service index. Run these in an elevated PowerShell (*Run as administrator*):
+`choco install` needs one, and so does trusting the certificate.
+
+```powershell
+# No package at hand? Make one. The generated install script downloads an
+# installer you have not named yet, so for a first try remove the scripts:
+# the package then installs without running anything.
+choco new contoso-hello --version=1.0.0
+Remove-Item contoso-hello\tools\*.ps1
+choco pack contoso-hello\contoso-hello.nuspec   # writes contoso-hello.1.0.0.nupkg
+
+choco source add -n=yanuget -s="https://localhost:5000/v3/index.json"
+
+# Push (the push key is your YANUGET_API_KEY)
+choco push contoso-hello.1.0.0.nupkg -s="https://localhost:5000/v3/index.json" -k="change-me"
+
+# Install
+choco install contoso-hello --version 1.0.0 --source="https://localhost:5000/v3/index.json"
+```
+
+`choco source remove -n=yanuget` and `choco uninstall contoso-hello` undo the
+try-out.
+
+The web gallery's package page shows the exact `choco install` command for each
+version (configurable via `primary_client`).
 
 ---
 
@@ -241,7 +291,7 @@ The essentials:
 
 | Setting | Env var | Default | Notes |
 | --- | --- | --- | --- |
-| API key | `YANUGET_API_KEY` | *(none)* | The push/delete key. Unset, anyone who can reach the port may push and delete. **Set this.** |
+| Push key | `YANUGET_API_KEY` | *(none)* | The push/delete key. Unset, anyone who can reach the port may push and delete. **Set this.** |
 | Listen port | `YANUGET_PORT` | `5000` | |
 | Data directory | `YANUGET_DATA_DIR` | `./data` | Holds the package store and SQLite DB. |
 | Base URL | `YANUGET_BASE_URL` | *(per-request)* | Derived from `Host`/`X-Forwarded-*` (trusted peers only) if unset. |
@@ -359,36 +409,6 @@ ships a .NET SDK; locally the script fetches one into its work directory on
 first use and reuses it afterwards.
 
 ---
-
-## Using YANuget with Chocolatey
-
-YANuget is primarily intended as a private [Chocolatey](https://chocolatey.org)
-feed. Chocolatey CLI v2+ speaks the NuGet v3 protocol, so point it at the
-service index. Run these in an elevated PowerShell (*Run as administrator*):
-`choco install` needs one, and so does trusting the certificate.
-
-```powershell
-# No package at hand? Make one. The generated install script downloads an
-# installer you have not named yet, so for a first try remove the scripts:
-# the package then installs without running anything.
-choco new contoso-hello --version=1.0.0
-Remove-Item contoso-hello\tools\*.ps1
-choco pack contoso-hello\contoso-hello.nuspec   # writes contoso-hello.1.0.0.nupkg
-
-choco source add -n=yanuget -s="https://localhost:5000/v3/index.json"
-
-# Push (the API key is your YANUGET_API_KEY)
-choco push contoso-hello.1.0.0.nupkg -s="https://localhost:5000/v3/index.json" -k="change-me"
-
-# Install
-choco install contoso-hello --version 1.0.0 --source="https://localhost:5000/v3/index.json"
-```
-
-`choco source remove -n=yanuget` and `choco uninstall contoso-hello` undo the
-try-out.
-
-The web gallery's package page shows the exact `choco install` command for each
-version (configurable via `primary_client`).
 
 ## Symbol server
 

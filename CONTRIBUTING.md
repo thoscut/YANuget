@@ -35,6 +35,23 @@ takes `-k` / `--insecure`; `dotnet` and `choco` have no such switch, so for
 them either trust `data/tls/cert.pem` or run with `YANUGET_TLS_ENABLED=false`
 and use `http://` while testing.
 
+## Where to start
+
+[ROADMAP.md](ROADMAP.md#open-items) lists what is open, each item with an id
+and a link to the review that explains it. Small ones that touch a single
+page are a good first change: `UX-6` (say what *unlisted* means where it is
+shown), `UX-8` (a way back from `/docs` to the gallery) or `UX-9` (next steps
+when a search finds nothing). Say in the issue or pull request which id you
+picked, so nobody else does it at the same time.
+
+The suite is large; while you work, run only the tests near your change.
+`cargo test` takes a test file and a filter on the test names:
+
+```bash
+cargo test --test backup restore_refuses   # tests/backup.rs, names containing "restore_refuses"
+cargo test --lib first_run_panel           # unit tests inside src/, by name
+```
+
 ## Before you open a pull request
 
 Everything CI enforces, in the order it fails fastest:
@@ -147,7 +164,10 @@ then show on the pull request.
   helpers and the rule for which one a value needs.
 - **The quick start stands three times**: in `README.md`, in `docs/index.md`
   and on the first-run page of an empty feed (`src/web/ui/gallery.rs`).
-  Change all three; a test compares the page's commands with the docs'.
+  Change all three; a test compares the page's commands with the docs'. Its
+  commands must run unchanged in Bash and in Windows PowerShell 5.1, the one
+  Windows ships: one command per line, no `&&`, and a PowerShell line next to
+  any `rm -rf`.
 - **Keep the web UI dependency-free.** The gallery loads no external CSS, fonts,
   scripts or images, and CI enforces the same for the docs site. Inline assets
   must be added to the CSP hash list in `src/web/ui/layout.rs`.
@@ -172,6 +192,11 @@ Branch off `main` and open the pull request against `main`.
 | `src/config_check.rs` | `yanuget config check`: what the server would refuse, and the warnings for what it would start with |
 | `src/server.rs`, `src/tls.rs` | Serving over HTTP or TLS with the connection limits; the certificate, or the generated self-signed one |
 | `src/auth.rs` | The push, read and admin key checks, and the admin area's CSRF token |
+| `src/ratelimit.rs`, `src/proxy.rs` | The per-IP rate limit and the failed-sign-in lockout; which peers' `X-Forwarded-*` headers are believed |
+| `src/policy.rs`, `src/retention.rs` | The license policy a push is checked against; which old versions retention removes, and removing them |
+| `src/backup.rs` | `yanuget backup` and `yanuget restore` |
+| `src/migrate.rs` | `yanuget migrate`: importing every package from another server |
+| `src/admin_client.rs` | The client `yanuget admin` drives a running server's `/admin` actions with |
 | `src/mirror/` | Read-through mirroring of an upstream feed |
 | `src/streaming.rs` | Bounded-memory copy-to-disk with incremental SHA-512 |
 | `src/storage/` | `PackageStorage` trait and the filesystem backend |

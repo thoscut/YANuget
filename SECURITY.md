@@ -6,8 +6,8 @@ YANuget is pre-1.0. Only the latest released version receives security fixes.
 
 | Version | Supported |
 | --- | --- |
-| 0.10.x | ✅ |
-| < 0.10 | ❌ |
+| 0.11.x | ✅ |
+| < 0.11 | ❌ |
 
 The table is for the server, `yanuget`, and the `yanuget-pkg` library it is
 built with, which is fixed in the same releases. The internalizer has no
@@ -201,7 +201,7 @@ binary does not is in a crate the binary does not contain.
 
 A scan of a release reports these, and each has been looked at. None is in
 the current source. The first is compiled into 0.10.0 and earlier, whose
-changelog says why it was accepted; update to the next release. The others are reported only
+changelog says why it was accepted; update to 0.11.0. The others are reported only
 for the bill of materials of earlier releases, are gone from the lockfile
 since, and need nothing from you.
 

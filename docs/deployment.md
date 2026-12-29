@@ -124,8 +124,9 @@ cross-filesystem rename would turn every push into a full second copy.
 Use `yanuget backup`: it takes a consistent copy of the database, the package
 store and the self-signed TLS pair while the server runs, incrementally on
 every run after the first, and `yanuget restore` puts it back. See
-[Backup, restore and moving hosts](backup.md), which also covers moving the
-server to a new host and [running both in a container](backup.md#in-a-container).
+[Backup, restore and moving hosts](backup.md), which also covers
+[testing a backup](backup.md#testing-a-backup), moving the server to a new
+host and [running both in a container](backup.md#in-a-container).
 
 The database and the package store must be backed up **together and
 consistently**. Copying the data directory with `cp` or `rsync` while the
@@ -375,7 +376,7 @@ systemctl start yanuget
 
 A rollback is a restore of the whole server, not just of the database: there is
 no database-only mode, and `--force` makes the package store match the backup
-exactly (after 0.10.0, it first lists the versions that will be lost and asks).
+exactly (from 0.11.0 on, it first lists the versions that will be lost and asks).
 The server returns to the state of the backup: **packages pushed since then are
 lost** (their files are removed from the store, and the restored
 database has no rows for them), and deletes, listing changes and promotions made

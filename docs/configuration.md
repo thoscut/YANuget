@@ -285,7 +285,7 @@ Two related guards apply whatever the host settings:
 - A `POST`, `PUT`, `PATCH` or `DELETE` that a browser labels
   `Sec-Fetch-Site: cross-site` is refused with `403`. The relist `POST` needs no
   CORS preflight, so this is what keeps a hostile page from using a visitor's
-  browser against a feed without an API key. Clients other than browsers do not
+  browser against a feed without a push key. Clients other than browsers do not
   send the header.
 
 ## Retention
