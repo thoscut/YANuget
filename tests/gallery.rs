@@ -213,7 +213,14 @@ async fn the_selection_form_says_what_it_did_and_lists_again() {
         page.contains("<title>Pinned 3.0.0 \u{2014} Admin"),
         "{page}"
     );
-    let enable = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=enable&v=1.0.0&v=2.0.0").await;
+    let enable = admin_bulk(
+        &server,
+        "",
+        "many.pkg",
+        ADMIN_KEY,
+        "op=enable&v=1.0.0&v=2.0.0",
+    )
+    .await;
     let to = location(&enable);
     assert_eq!(
         to,

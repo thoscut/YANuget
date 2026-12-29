@@ -1141,7 +1141,9 @@ mod tests {
         assert!(!self_signed.contains("--allow-insecure-connections"));
         // The one place the option appears is the step that adds the source.
         assert_eq!(
-            plain.matches("<span class=\"nw\">--allow-insecure-connections</span>").count(),
+            plain
+                .matches("<span class=\"nw\">--allow-insecure-connections</span>")
+                .count(),
             1,
             "{plain}"
         );
@@ -1227,7 +1229,10 @@ mod tests {
         let clients = include_str!("../../../docs/clients.md");
         let http_line = "dotnet nuget add source http://localhost:5000/v3/index.json -n yanuget \
                          --configfile nuget.config --allow-insecure-connections";
-        assert!(clients.contains(http_line), "docs/clients.md lacks {http_line:?}");
+        assert!(
+            clients.contains(http_line),
+            "docs/clients.md lacks {http_line:?}"
+        );
         let plain = first_run_panel(&UrlBuilder::new("http://localhost:5000"), false, true);
         let text = text_of(&plain);
         assert!(text.contains(&format!("Copy{http_line}Push")), "{text}");

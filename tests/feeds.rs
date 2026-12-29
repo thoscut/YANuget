@@ -155,7 +155,10 @@ async fn the_root_names_the_feeds_instead_of_a_bare_404() {
     );
     let page = under.text().await.unwrap();
     assert!(!page.contains("Page not found"), "{page}");
-    assert!(page.contains("<h1 class=\"title\">Not found</h1>"), "{page}");
+    assert!(
+        page.contains("<h1 class=\"title\">Not found</h1>"),
+        "{page}"
+    );
     assert!(
         page.contains("<a href=\"/stable\">Back to the package list</a>"),
         "{page}"

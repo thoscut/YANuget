@@ -1093,11 +1093,14 @@ fn action_report_url(page: &str, report: &Report) -> String {
         url.push_str(&utf8_percent_encode(file, KEEP).to_string());
     }
     // `same=1`: none changed; `same=` with versions: those did not.
-    if report.unchanged || (!report.already.is_empty() && report.already.len() == versions.len())
-    {
+    if report.unchanged || (!report.already.is_empty() && report.already.len() == versions.len()) {
         url.push_str("&same=1");
     } else if !report.already.is_empty() {
-        let already: Vec<String> = report.already.iter().map(NuGetVersion::normalized).collect();
+        let already: Vec<String> = report
+            .already
+            .iter()
+            .map(NuGetVersion::normalized)
+            .collect();
         url.push_str("&same=");
         url.push_str(&utf8_percent_encode(&already.join(","), KEEP).to_string());
     }
