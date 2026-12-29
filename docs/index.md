@@ -48,9 +48,7 @@ on an air-gapped network.
 Start the server, in a container or from a release archive:
 
 ```bash
-docker run -d --name yanuget -p 127.0.0.1:5000:5000 \
-  -e YANUGET_API_KEY=change-me -v yanuget-data:/data \
-  ghcr.io/thoscut/yanuget:latest
+docker run -d --name yanuget -p 127.0.0.1:5000:5000 -e YANUGET_API_KEY=change-me -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
 # or, unpacked from a release: YANUGET_HOST=127.0.0.1 YANUGET_API_KEY=change-me ./yanuget
 ```
 
@@ -59,12 +57,18 @@ On Windows, in PowerShell:
 
 `127.0.0.1` keeps the try-out reachable from this machine only. Drop it when
 others should connect, and give the server a long random push key then:
-`change-me` is a placeholder anyone can read here.
+`change-me` is a placeholder anyone can read here. `openssl rand -hex 24` makes
+one; Windows PowerShell has no `openssl`, but this does the same:
+
+```powershell
+$b = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })
+```
 
 Before the first client command: the server speaks HTTPS with a self-signed
-certificate (`/data/tls/cert.pem` in the container; `data/tls/cert.pem` under
-the directory you started the binary from), and NuGet clients refuse it until
-it is trusted. How, per
+certificate (`/data/tls/cert.pem` in the container, copied out with
+`docker cp yanuget:/data/tls/cert.pem .`; `data/tls/cert.pem` under the
+directory you started the binary from), and NuGet clients refuse it until it
+is trusted. How, per
 system: [Trusting the default certificate](clients.md#trusting-the-default-certificate).
 On a machine of your own you can skip that with
 [plain HTTP](clients.md#plain-http-for-a-local-try-out).
@@ -102,7 +106,15 @@ Chocolatey works the same way with `choco push` and `choco install`; see
 package with `choco new`.
 
 !!! note "Clean up"
-    Nothing of the try-out needs to stay behind:
+    Nothing of the try-out needs to stay behind.
+
+    First, if you trusted the certificate, take it out as
+    [Removing the certificate](clients.md#removing-the-certificate) shows,
+    while `cert.pem` still exists: the copy from the container, or
+    `data/tls/cert.pem` next to the binary. A trusted certificate stays
+    trusted after the server is gone.
+
+    Then remove the server, its data and the try-out:
 
     ```bash
     docker rm -f yanuget            # the server (a binary: stop it, delete its data/)
@@ -117,10 +129,11 @@ package with `choco new`.
     Remove-Item -Recurse -Force yanuget-try, "$env:USERPROFILE\.nuget\packages\contoso.hello"
     ```
 
+    and a binary's data, in the directory you started it from, goes with
+    `Remove-Item -Recurse -Force data`.
+
     A source added without `--configfile` goes with
-    `dotnet nuget remove source yanuget`. A trusted certificate stays trusted
-    after the server is gone: take it out as
-    [Removing the certificate](clients.md#removing-the-certificate) shows.
+    `dotnet nuget remove source yanuget`.
 
 ## Highlights
 

@@ -228,11 +228,11 @@ T=/var/tmp/yanuget-restore-test          # must not exist yet
 install -d -o yanuget -g yanuget "$T"
 
 # The live configuration, but every place it writes moved into $T and the
-# server on another port, reachable from this host only. Leave out
-# YANUGET_FILES_INBOX_DIR when the configuration has no files.inbox_dir.
+# server on another port, reachable from this host only, by 127.0.0.1. Leave
+# out YANUGET_FILES_INBOX_DIR when the configuration has no files.inbox_dir.
 try() {
   sudo -u yanuget env \
-    YANUGET_HOST=127.0.0.1 YANUGET_PORT=5099 \
+    YANUGET_HOST=127.0.0.1 YANUGET_PORT=5099 YANUGET_ALLOWED_HOSTS=127.0.0.1 \
     YANUGET_DATA_DIR="$T/data" \
     YANUGET_STORAGE_PATH="$T/data/packages" \
     YANUGET_DATABASE_PATH="$T/data/yanuget.db" \
@@ -247,6 +247,8 @@ try &                                     # the restored copy, on port 5099
 
 `restore` prints the locations it wrote to: all of them must be under `$T`. If
 one is not, stop and check the configuration for another path setting.
+`YANUGET_ALLOWED_HOSTS` lets the copy answer to `127.0.0.1`: with `base_url`
+set it would answer `421` to any other name than the public one.
 
 Then check that the copy serves what the live server does. Fetch the service
 index, and one package from both servers and compare them. Set the two
@@ -259,29 +261,35 @@ COPY=https://127.0.0.1:5099         # the copy
 
 curl -fsk "$COPY/v3/index.json" > /dev/null && echo "index ok"
 p=v3/package/contoso.hello/1.0.0/contoso.hello.1.0.0.nupkg   # one of yours, lower case
-curl -fsk "$COPY/$p" | sha256sum
-curl -fsk "$LIVE/$p" | sha256sum    # must match
+curl -fsk "$COPY/$p" -o copy.nupkg && curl -fsk "$LIVE/$p" -o live.nupkg && sha256sum copy.nupkg live.nupkg
 ```
 
-Pick a version pushed shortly before the backup: it shows that the backup is
-recent, not only that it opens. Finally, stop the copy and remove it:
+The two hashes must match. A download that fails stops the line with curl's
+error and prints no hash, so an empty answer cannot pass for a match. A feed
+with a `read_api_key` answers `401` to both downloads: add
+`-u "any:$READ_KEY"` to each, with the feed's read key as the password (the
+user name is not checked). Pick a version pushed shortly before the backup: it
+shows that the backup is recent, not only that it opens. Finally, stop the copy and remove it:
 
 ```bash
 kill %1
 wait
-rm -rf "$T"
+rm -rf "$T" copy.nupkg live.nupkg
 ```
 
 **In a container**, the copy gets a new, empty volume of its own and another
-published port. Pass it the configuration the live container uses (its `-e`,
-`--env-file` and `YANUGET_CONFIG` mount), with the image of the live version:
+published port, with the image of the live version. Pass it the configuration
+the live container uses: `--env-file live.env` below stands for the live
+container's `-e` options, `--env-file` and `YANUGET_CONFIG` mount, and
+`-e YANUGET_ALLOWED_HOSTS=127.0.0.1` lets the copy answer to `127.0.0.1`, as
+above:
 
 ```bash
 docker volume create yanuget-test
-docker run --rm -v yanuget-test:/data -v /srv/backup/yanuget:/backup:ro \
+docker run --rm --env-file live.env -v yanuget-test:/data -v /srv/backup/yanuget:/backup:ro \
   ghcr.io/thoscut/yanuget:X.Y.Z restore /backup      # no --force: the volume is empty
 docker run -d --name yanuget-test -p 127.0.0.1:5099:5000 -v yanuget-test:/data \
-  ghcr.io/thoscut/yanuget:X.Y.Z
+  --env-file live.env -e YANUGET_ALLOWED_HOSTS=127.0.0.1 ghcr.io/thoscut/yanuget:X.Y.Z
 ```
 
 Compare it with the commands above (`COPY=https://127.0.0.1:5099`), then

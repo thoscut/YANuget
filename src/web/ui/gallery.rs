@@ -1237,7 +1237,7 @@ mod tests {
         let text = text_of(&plain);
         assert!(text.contains(&format!("Copy{http_line}Push")), "{text}");
         // And the README walks through the same commands.
-        let readme = include_str!("../../../README.md").replace("\\\n  ", "");
+        let readme = include_str!("../../../README.md");
         for line in &documented {
             let line = line
                 .replace("{index}", "https://localhost:5000/v3/index.json")
