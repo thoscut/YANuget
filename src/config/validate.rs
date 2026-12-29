@@ -100,6 +100,14 @@ impl Config {
 /// and advertised `nuget.example.com/v3/package/`, a relative URL no client
 /// resolves.
 fn check_base_url(base: &str) -> Result<()> {
+    base_url(base).map(|_| ())
+}
+
+/// `base` checked as [`check_base_url`] does, and in the form clients are
+/// given: trimmed, encoded (a space in the path is `%20`), host lower-cased,
+/// without a trailing `/`. Only checking the trimmed value let
+/// `" https://nuget.example.com/a b "` through to be handed out as it was.
+pub(super) fn base_url(base: &str) -> Result<String> {
     let url = http_url("base_url", base, || format!("{base:?}"))?;
     let extra = if url.query().is_some() {
         Some("a query")
@@ -116,7 +124,7 @@ fn check_base_url(base: &str) -> Result<()> {
              path to it; use only scheme, host, port and path",
             crate::mirror::redact_url(base)
         ))),
-        None => Ok(()),
+        None => Ok(url.as_str().trim_end_matches('/').to_string()),
     }
 }
 

@@ -334,7 +334,10 @@ fn csp_hash(content: &str) -> String {
     )
 }
 
-/// The running server's version, shown in every page's footer.
+/// The running server's version, shown in every page's footer. The release
+/// alone, deliberately not [`crate::VERSION`]: the footer is on public pages
+/// (a `401` included), and a commit would tell anyone which exact build runs.
+/// `--version`, the banner, `/health/status` and backups name the commit.
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What the shared chrome needs to know about the page it wraps.

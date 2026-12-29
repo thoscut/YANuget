@@ -222,6 +222,10 @@ impl Config {
         };
         config.apply_env()?;
         config.validate()?;
+        // Validated above; stored in the form clients are given.
+        if let Some(base) = config.base_url.take() {
+            config.base_url = Some(validate::base_url(&base)?);
+        }
         Ok(config)
     }
 
@@ -538,6 +542,29 @@ mod tests {
             assert!(matches!(err, Error::Config(_)), "{bad}: {err}");
             assert!(err.to_string().contains(why), "{bad}: {err}");
             assert!(!err.to_string().contains("secret"), "{err}");
+        }
+    }
+
+    /// `T2-2`: what was checked trimmed is used trimmed, and encoded: a
+    /// space pasted into `.env` reached every URL in the service index.
+    #[test]
+    fn base_url_is_used_as_it_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yanuget.toml");
+        for (written, used) in [
+            (
+                " https://NuGet.example.com/a b/ ",
+                "https://nuget.example.com/a%20b",
+            ),
+            ("https://nuget.example.com/", "https://nuget.example.com"),
+            (
+                "http://nuget.example.com:8080/nuget",
+                "http://nuget.example.com:8080/nuget",
+            ),
+        ] {
+            std::fs::write(&path, format!("base_url = {written:?}\n")).unwrap();
+            let c = Config::load(Some(path.to_str().unwrap())).unwrap();
+            assert_eq!(c.base_url.as_deref(), Some(used), "{written:?}");
         }
     }
 

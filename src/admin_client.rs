@@ -108,6 +108,8 @@ impl AdminClient {
             .redirect(redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
+            // The release alone, not `crate::VERSION`: a commit in the
+            // user agent tells every proxy and log on the way the exact build.
             .user_agent(concat!("yanuget-admin/", env!("CARGO_PKG_VERSION")));
         match certs {
             CertPolicy::System => {}

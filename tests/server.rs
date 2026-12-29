@@ -259,6 +259,8 @@ async fn metrics_count_pushes_and_downloads_per_feed() {
         "yanuget_downloads_total{feed=\"default\"} 1",
         "yanuget_feed_packages{feed=\"default\"} 1",
         "yanuget_feed_versions{feed=\"default\"} 1",
+        // With the commit, as `--version` and the banner give it (`T2-3`).
+        &format!("yanuget_build_info{{version=\"{}\"}} 1", yanuget::VERSION),
     ] {
         assert!(
             body.lines().any(|l| l == line),
@@ -278,6 +280,7 @@ async fn metrics_count_pushes_and_downloads_per_feed() {
         .await
         .unwrap();
     assert_eq!(status["status"], "ok");
+    assert_eq!(status["version"], yanuget::VERSION);
     assert_eq!(status["database"], "ok");
     assert_eq!(status["feeds"][0]["name"], "default");
     assert_eq!(status["feeds"][0]["pushes"], 1);

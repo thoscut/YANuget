@@ -243,14 +243,7 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
         tracing::warn!(variable = %name, "environment variable {name} is not a setting and is ignored");
     }
     let feeds = config.resolved_feeds()?;
-    for feed in &feeds {
-        if feed.api_keys.is_empty() {
-            tracing::warn!(
-                feed = %feed.name,
-                "no push key configured — package push and delete are UNAUTHENTICATED for this feed"
-            );
-        }
-    }
+    // The same lines `yanuget config check` prints, open feeds included.
     for warning in yanuget::config_check::startup_warnings(&config, &feeds) {
         tracing::warn!("{warning}");
     }
@@ -576,6 +569,13 @@ fn banner(
     for (i, feed) in feeds.iter().enumerate() {
         let label = if i == 0 { "Service index" } else { "" };
         row(label, &format!("{base}{}/v3/index.json", feed.prefix));
+    }
+    // Where relist, approve and the retention preview are; only a feed with
+    // an admin key has the area.
+    let admin = feeds.iter().filter(|f| f.admin_api_key.is_some());
+    for (i, feed) in admin.enumerate() {
+        let label = if i == 0 { "Admin" } else { "" };
+        row(label, &format!("{base}{}/admin", feed.prefix));
     }
     // The documentation is part of each feed's gallery, so with `[[feeds]]`
     // it lives under a feed's prefix, and not at all without the web UI.
@@ -1502,6 +1502,28 @@ mod tests {
             single.contains("No push key configured \u{2014}"),
             "{single}"
         );
+    }
+
+    /// `D2-14`: the admin area is in the banner, for each feed that has one.
+    #[test]
+    fn the_banner_names_the_admin_area_where_there_is_one() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let out = render_with(addr, &["dev", "stable"], None, |c| {
+            c.feeds[1].admin_api_key = Some("an-admin-key-long-enough-0123456789".into());
+        });
+        assert!(
+            out.contains("Admin          https://127.0.0.1:5000/stable/admin\n"),
+            "{out}"
+        );
+        assert!(!out.contains("/dev/admin"), "{out}");
+        let single = render_with(addr, &[], None, |c| {
+            c.admin_api_key = Some("an-admin-key-long-enough-0123456789".into());
+        });
+        assert!(
+            single.contains("https://127.0.0.1:5000/admin\n"),
+            "{single}"
+        );
+        assert!(!render(addr, &[], false).contains("/admin"));
     }
 
     #[test]

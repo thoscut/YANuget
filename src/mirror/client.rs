@@ -116,6 +116,8 @@ impl MirrorClient {
         let mut builder = reqwest::Client::builder()
             .connect_timeout(timeout)
             .read_timeout(timeout)
+            // The release alone, not `crate::VERSION`: an upstream has no
+            // business knowing the exact build.
             .user_agent(concat!("yanuget/", env!("CARGO_PKG_VERSION")))
             // Redirects are followed by `send`, which knows which hops may
             // carry the credentials; reqwest's policy cannot be told.
