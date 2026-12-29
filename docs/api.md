@@ -51,7 +51,7 @@ indexed. Responses:
 | --- | --- |
 | `201 Created` | Package indexed. |
 | `400 Bad Request` | Malformed package / nuspec / id / version. |
-| `401 Unauthorized` | Missing or wrong API key. |
+| `401 Unauthorized` | Missing or wrong push key. |
 | `403 Forbidden` | Rejected by the feed's `license_policy` (`action = "block"`). |
 | `409 Conflict` | Version already exists in this feed (unless `allow_overwrite`), or different content is already stored under this id and version (see below). |
 | `413 Payload Too Large` | Exceeds `max_package_size_bytes`. |
@@ -111,7 +111,7 @@ POST   /api/v2/package/{id}/{version}     # relist
 `DELETE` returns `204 No Content`. By default it **unlists** (hides from search,
 still restorable by exact version) — the same semantics as the NuGet client's
 `delete`. With `hard_delete_enabled = true` it removes the package and files.
-`POST` relists, returning `200 OK`. Both require the API key.
+`POST` relists, returning `200 OK`. Both require the push key.
 
 An unlisting `DELETE` says so in an `X-NuGet-Warning` header, which NuGet
 clients print as a warning: the version is still there and downloadable, and
@@ -516,7 +516,7 @@ links, readme, symbol availability, and the install command for Chocolatey /
 and most-recently-published lists. `/settings` summarises the feed's policy
 (auth mode incl. download auth, size/overwrite/delete behaviour, approval &
 promotion ring, upstream mirror, license policy, symbol server, retention) and
-never exposes the API key or storage paths. All of these honour the feed's
+never exposes a key or storage paths. All of these honour the feed's
 `read_api_key` when one is set.
 
 `/packages/{id}/{version}/icon` serves the icon embedded in the package. Those
@@ -681,7 +681,7 @@ states are always current.
 ```json
 {
   "status": "degraded",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "uptime_seconds": 86400,
   "database": "ok",
   "feeds": [

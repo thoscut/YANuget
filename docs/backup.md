@@ -2,8 +2,9 @@
 
 `yanuget backup` writes a consistent copy of everything the server keeps (the
 database, the package store and the self-signed TLS pair) into a directory,
-**while the server keeps running**. `yanuget restore` puts it back. Moving a
-server to a new host is a backup on the old one and a restore on the new one.
+**while the server keeps running**. `yanuget restore` puts it back, and
+[Testing a backup](#testing-a-backup) rehearses that before you need it. Moving
+a server to a new host is a backup on the old one and a restore on the new one.
 
 ## Taking a backup
 
@@ -87,7 +88,7 @@ against someone else swapping directories in it while a run is under way.
 ### What it does not include
 
 - The configuration file (`yanuget.toml`). Back it up with the rest of `/etc`;
-  it holds the API keys.
+  it holds the keys.
 - A certificate and key configured with `tls_cert_path` / `tls_key_path`. Only
   the self-signed pair under `data_dir/tls` is included; the command reminds
   you when the server uses its own pair.
@@ -201,6 +202,85 @@ package store, or one containing it, is refused.
 
 Run it as the service user, so the restored files belong to the server. If you
 restore as root, `chown -R yanuget:yanuget` the data directory afterwards.
+
+## Testing a backup
+
+A backup that has never been restored is a hope, not a backup. Rehearse the
+restore before you need it, after each upgrade and every few months: into a
+throwaway directory on the same host, with the live server left running. How
+long it takes is roughly how long a real restore will take.
+
+As root, with the paths of your installation
+([Taking a backup](#taking-a-backup) shows them):
+
+```bash
+T=/var/tmp/yanuget-restore-test          # must not exist yet
+install -d -o yanuget -g yanuget "$T"
+
+# The live configuration, but every place it writes moved into $T and the
+# server on another port, reachable from this host only. Leave out
+# YANUGET_FILES_INBOX_DIR when the configuration has no files.inbox_dir.
+try() {
+  sudo -u yanuget env \
+    YANUGET_HOST=127.0.0.1 YANUGET_PORT=5099 \
+    YANUGET_DATA_DIR="$T/data" \
+    YANUGET_STORAGE_PATH="$T/data/packages" \
+    YANUGET_DATABASE_PATH="$T/data/yanuget.db" \
+    YANUGET_FILES_INBOX_DIR="$T/inbox" \
+    yanuget --config /etc/yanuget/yanuget.toml "$@"
+}
+sudo -u yanuget mkdir "$T/inbox"
+
+time try restore /srv/backup/yanuget     # no --force: the target is empty
+try &                                     # the restored copy, on port 5099
+```
+
+`restore` prints the locations it wrote to: all of them must be under `$T`. If
+one is not, stop and check the configuration for another path setting.
+
+Then check that the copy serves what the live server does. Fetch the service
+index, and one package from both servers and compare them. Set the two
+addresses first: the copy speaks `http://` when the configuration has
+`tls_enabled = false`, and with several feeds both URLs end in `/{feed}`:
+
+```bash
+LIVE=https://nuget.example.com      # the live server, as its clients reach it
+COPY=https://127.0.0.1:5099         # the copy
+
+curl -fsk "$COPY/v3/index.json" > /dev/null && echo "index ok"
+p=v3/package/contoso.hello/1.0.0/contoso.hello.1.0.0.nupkg   # one of yours, lower case
+curl -fsk "$COPY/$p" | sha256sum
+curl -fsk "$LIVE/$p" | sha256sum    # must match
+```
+
+Pick a version pushed shortly before the backup: it shows that the backup is
+recent, not only that it opens. Finally, stop the copy and remove it:
+
+```bash
+kill %1
+wait
+rm -rf "$T"
+```
+
+**In a container**, the copy gets a new, empty volume of its own and another
+published port. Pass it the configuration the live container uses (its `-e`,
+`--env-file` and `YANUGET_CONFIG` mount), with the image of the live version:
+
+```bash
+docker volume create yanuget-test
+docker run --rm -v yanuget-test:/data -v /srv/backup/yanuget:/backup:ro \
+  ghcr.io/thoscut/yanuget:X.Y.Z restore /backup      # no --force: the volume is empty
+docker run -d --name yanuget-test -p 127.0.0.1:5099:5000 -v yanuget-test:/data \
+  ghcr.io/thoscut/yanuget:X.Y.Z
+```
+
+Compare it with the commands above (`COPY=https://127.0.0.1:5099`), then
+remove it:
+
+```bash
+docker rm -f yanuget-test
+docker volume rm yanuget-test
+```
 
 ## In a container
 

@@ -160,29 +160,46 @@ Instead of trusting a certificate, a server only you use can run without TLS.
 Never do this for a server anyone else uses: the push key and every package
 then cross the network in the clear.
 
-```bash
-docker run -d --name yanuget -p 5000:5000 \
-  -e YANUGET_API_KEY=change-me -e YANUGET_TLS_ENABLED=false \
-  -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
-# or, from a release archive: YANUGET_TLS_ENABLED=false YANUGET_API_KEY=change-me ./yanuget
-```
+Follow the [quick start](index.md#quick-start) with two changes:
 
-NuGet warns about an `http://` source (`NU1803`), and recent .NET SDKs refuse
-it with `NU1302` unless the source is marked as allowed. Do that in a
-`nuget.config` of the try-out directory, so the exception stays there:
+1. **Start the server without TLS.** If the HTTPS container of the quick start
+   still runs, remove it first (`docker rm -f yanuget`), or the name is taken:
+
+    ```bash
+    docker run -d --name yanuget -p 127.0.0.1:5000:5000 \
+      -e YANUGET_API_KEY=change-me -e YANUGET_TLS_ENABLED=false \
+      -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
+    # or, from a release archive:
+    # YANUGET_HOST=127.0.0.1 YANUGET_TLS_ENABLED=false YANUGET_API_KEY=change-me ./yanuget
+    ```
+
+2. **Add the source with `http://`, marked as allowed.** NuGet warns about an
+   `http://` source (`NU1803`), and recent .NET SDKs refuse it with `NU1302`
+   unless the source carries `allowInsecureConnections="true"`. In place of
+   the quick start's `dotnet nuget add source` line:
+
+    ```bash
+    dotnet nuget add source http://localhost:5000/v3/index.json -n yanuget --configfile nuget.config --allow-insecure-connections
+    ```
+
+Every other command stays as it is, with `--source yanuget`, and the
+exception stays in the `nuget.config` of the try-out directory. If your SDK
+does not know `--allow-insecure-connections`, write that `nuget.config` by
+hand instead, in place of `dotnet new nugetconfig` and the `add source` line:
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <packageSources>
+    <clear />
+    <add key="nuget" value="https://api.nuget.org/v3/index.json" />
     <add key="yanuget" value="http://localhost:5000/v3/index.json"
          allowInsecureConnections="true" />
   </packageSources>
 </configuration>
 ```
 
-Every command then uses `--source yanuget` as with HTTPS. `curl` needs no
-extra switch: `curl http://localhost:5000/health/ready`.
+`curl` needs no extra switch: `curl http://localhost:5000/health/ready`.
 
 ## dotnet CLI
 
@@ -226,16 +243,7 @@ nuget install MyLib -Version 1.0.0 -Source yanuget
 ## Chocolatey
 
 YANuget is built first of all as a private Chocolatey feed. Chocolatey CLI v2
-and later use the v3 protocol:
-
-```powershell
-choco source add -n=yanuget -s="https://host:5000/v3/index.json"
-choco push contoso-hello.1.0.0.nupkg -s="https://host:5000/v3/index.json" -k="$env:YANUGET_API_KEY"
-choco install contoso-hello --source=yanuget
-```
-
-`choco install` and `choco source add` change the machine, so run them in an
-elevated PowerShell (*Run as administrator*).
+and later use the v3 protocol.
 
 No package to push yet? `choco new` writes a package skeleton and `choco pack`
 builds it. The generated install script downloads an installer that is not
@@ -247,6 +255,17 @@ choco new contoso-hello --version=1.0.0
 Remove-Item contoso-hello\tools\*.ps1
 choco pack contoso-hello\contoso-hello.nuspec   # writes contoso-hello.1.0.0.nupkg
 ```
+
+Then add the feed, push the package and install it:
+
+```powershell
+choco source add -n=yanuget -s="https://host:5000/v3/index.json"
+choco push contoso-hello.1.0.0.nupkg -s="https://host:5000/v3/index.json" -k="$env:YANUGET_API_KEY"
+choco install contoso-hello --source=yanuget
+```
+
+`choco install` and `choco source add` change the machine, so run them in an
+elevated PowerShell (*Run as administrator*).
 
 For a read-gated feed, add `-u=any -p="<read key>"` to `choco source add`.
 
