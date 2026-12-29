@@ -1093,11 +1093,13 @@ pub(super) async fn admin_approve(
     }
     let mut url = action_report_url(
         &admin_package_url(&state.feed.prefix, id.as_str()),
-        None,
-        ui::VersionOp::Approve,
-        &v,
-        !before.pending,
+        &Report {
+            unchanged: !before.pending,
+            ..Report::new(ui::VersionOp::Approve, std::slice::from_ref(&v))
+        },
     );
+    // The `gate` parameters go into the query, ahead of the fragment.
+    url.truncate(url.len() - DONE_FRAGMENT.len());
     // `P2-7`: "already approved" in a feed that approves nothing reads as if
     // someone had; most likely the wrong feed was named. Say so, and which
     // feed was probably meant when exactly one other requires approval.
@@ -1112,6 +1114,7 @@ pub(super) async fn admin_approve(
             url.push_str(&only.name);
         }
     }
+    url.push_str(DONE_FRAGMENT);
     Ok(Redirect::to(&url).into_response())
 }
 

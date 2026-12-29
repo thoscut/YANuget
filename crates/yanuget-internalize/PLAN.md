@@ -17,7 +17,7 @@ operations, and testing. Items are tagged `INT-…`;
 ## Decisions
 
 - **A separate binary, `yanuget-internalize`, in a workspace with the server.**
-  The server never runs package content: [SECURITY.md](SECURITY.md) has it
+  The server never runs package content: [SECURITY.md](../../SECURITY.md) has it
   store and serve what it is given. The tool runs on a worker of its own (its
   own machine, or at least its own user) and reaches the server only through
   the push and attached-file APIs, with an ordinary push key.

@@ -47,11 +47,16 @@ or removed.
 7. **Stricter configuration.** `base_url` must be an absolute `http(s)://` URL
    without query, fragment or credentials; `mirror.upstream` and
    `mirror.proxy` must be `http(s)://`; `retention.max_age_days = 0` is an
-   error (it deleted every unpinned version).
+   error (it deleted every unpinned version). `base_url` is used as checked:
+   trimmed, with a space sent as `%20`.
 8. **Scripts:** `restore --force` lists the versions the backup lacks and asks,
    so without a terminal it needs `--yes`. A `429` names its cause in the
    status line, and `Retry-After` is the time left. The one-version admin
-   actions redirect to `…?done={action}&v={version}`: compare the path only.
+   actions redirect to `…?done={action}&v={version}#done`: compare the path
+   only. `409` messages no longer start with `conflict: `. The startup line
+   for a feed without a push key reads as in `config check` ("feed X: no push
+   key, so push and delete are open to anyone…"), and settings labels say
+   "cleanup" where they said "prune" or "sweep".
 
 ### Security
 
@@ -81,11 +86,16 @@ or removed.
   `404`; it lists each feed's service index, and the root `404` names them.
   (`T1-2`, `P1-4`)
 - The first-run page showed `dotnet restore`; it follows the quick start, and
-  a test keeps the two equal. (`L1-1`)
+  a test keeps the two equal. Over plain HTTP it explains `NU1302`, and
+  without a push key it says that anyone can push. (`L1-1`, `D2-6`, `L2-2`)
 - A port in use says which address and setting; no colour codes in the log
   outside a terminal or with `NO_COLOR`. (`D1-7`, `L1-6`, `D1-8`)
-- Narrow screens: no overflow at 320 px, long ids break after dots.
-  (`D1-1`, `D1-10`, `D1-11`)
+- Narrow screens: no overflow at 320 px, filter segments wrap, long ids break
+  after dots, also in the retention preview. (`D1-1`, `D1-10`, `D1-11`,
+  `D2-1`, `D2-2`)
+- With `[[feeds]]`, a wrong address at the root was a blank `404`; it is a
+  page listing the feeds (JSON for scripts), `/{feed}/` redirects to
+  `/{feed}`, and `/docs/` leads to the first public feed's docs. (`D2-8`)
 - `enable_web_ui = false` removed `/admin` (`T-2`); a selection naming one
   version twice failed (`T-6`); `yanuget admin` took any redirect for success
   (`T-7`); global options failed after the sub-command (`T-8`, `D-5`); the
@@ -104,25 +114,40 @@ or removed.
 
 ### Added
 
-- *List again* for unlisted versions (admin area, `yanuget admin relist`); a
-  *Disabled* filter and badges; a status notice after each admin action.
-  (`D1-3` to `D1-5`)
-- `config check` and startup warn about one key in two roles,
-  `keep_latest_* = 0`, and `prune_on_push` while previewing; a short global
-  key is reported once. (`T1-3`, `P1-1`, `T1-9`, `P1-9`)
-- A warning, once, when an untrusted peer sends `X-Forwarded-*`. (`T1-6`)
-- Builds not from a release tag show their commit (`0.11.0+48e5910`). (`K1-10`)
-- The retention page says when the next cleanup runs. (`P1-6`)
+- *List again* for unlisted versions (admin area, selection form,
+  `yanuget admin relist`); a *Disabled* filter and *disabled*, *pinned* and
+  *unlisted* badges; a status notice after each admin action, read out by
+  screen readers. (`D1-3` to `D1-5`, `D2-3` to `D2-5`, `D2-7`)
+- `restore --force` says how old the backup is, lists the versions it takes
+  away and asks (`--yes` to skip); a live database it cannot read no longer
+  stops it. (`P1-7`, `P2-3`, `P2-4`, `T2-1`)
+- `config check` and startup warn, in the same words and once for warnings
+  several feeds share: one key in two roles (preview key included),
+  `keep_latest_* = 0` (keeps only the newest), retention without a limit,
+  `prune_on_push` while previewing; a short global key is reported once; the
+  check ends `configuration ok, with N warnings`. (`T1-3`, `P1-1`, `T1-9`,
+  `P1-9`, `P2-1`, `P2-2`, `P2-11`, `T2-6`)
+- The banner has an `Admin` line for each feed with an admin key. (`D2-14`)
+- Builds not from a release tag show their commit (`0.11.0+48e5910`) in
+  `--version`, the banner, `/health/status`, the metrics and `backup.json`.
+  (`K1-10`, `T2-3`)
+- The retention page and the settings say when the next cleanup runs, in the
+  same words. (`P1-6`, `D2-10`, `P2-12`)
 
 ### Changed
 
 - A push of a version that waits for approval, was flagged by the license
   policy or made `prune_on_push` remove older ones answers with an
   `X-NuGet-Warning` the clients print; `409` and CLI messages say what can be
-  done. (`P-2`, `P1-5`, `P1-10`, `P1-11`, `D1-12`)
+  done: an identical re-push needs nothing (`--skip-duplicate`), a new
+  version is `1.0.1`, a license flag names ways out, approving in a feed
+  without approval says which feed has it, a refused admin key names its
+  source. (`P-2`, `P1-5`, `P1-10`, `P1-11`, `D1-12`, `P2-5` to `P2-10`,
+  `D2-9`)
 - A lockout by `rate_limit.max_failed_auth` gets its own `429` message, a
-  page for browsers, and one log line with the address. (`P-4`, `T1-1`,
-  `P1-2`, `P1-3`, `T1-8`)
+  page for browsers, and one log line with the address. Ignored
+  `X-Forwarded-*` headers are warned about per address. (`P-4`, `T1-1`,
+  `P1-2`, `P1-3`, `T1-6`, `T1-8`, `T2-7`, `D2-12`)
 - Configuration errors, those found at startup included, read
   "configuration error: …". (`P-6`, `T1-5`)
 - Refused connections at `max_connections` are logged once with the address,

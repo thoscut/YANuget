@@ -445,13 +445,13 @@ async fn a_no_op_relist_or_approve_changes_nothing_and_says_why() {
     assert_eq!(relist.status(), reqwest::StatusCode::SEE_OTHER);
     assert_eq!(
         relist.headers()["location"],
-        "/dev/admin/packages/same.pkg?done=relist&v=1.0.0&same=1"
+        "/dev/admin/packages/same.pkg?done=relist&v=1.0.0&same=1#done"
     );
     let approve = admin_action(&server, "/dev/admin/packages/same.pkg/1.0.0/approve").await;
     assert_eq!(approve.status(), reqwest::StatusCode::SEE_OTHER);
     assert_eq!(
         approve.headers()["location"],
-        "/dev/admin/packages/same.pkg?done=approve&v=1.0.0&same=1&gate=none&gated=stable"
+        "/dev/admin/packages/same.pkg?done=approve&v=1.0.0&same=1&gate=none&gated=stable#done"
     );
 
     let db = SqliteDatabase::connect(&server._dir.path().join("yanuget.db").to_string_lossy())

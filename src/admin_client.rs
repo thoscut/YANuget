@@ -365,6 +365,9 @@ fn extract_csrf(page: &str) -> Option<String> {
 /// server that says neither gets the plain line.
 fn describe(action: Action, id: &str, version: &str, location: &str, feed: Option<&str>) -> String {
     let query = location.split_once('?').map_or("", |(_, q)| q);
+    // The server ends its report URLs in `#done`, which is no part of the
+    // last field's value.
+    let query = query.split_once('#').map_or(query, |(q, _)| q);
     let field = |name: &str| {
         query
             .split('&')
@@ -526,7 +529,7 @@ mod tests {
                 Action::Approve,
                 "A",
                 "1.0.0",
-                "/dev/admin/packages/a?done=approve&v=1.0.0&same=1&gate=none&gated=stable",
+                "/dev/admin/packages/a?done=approve&v=1.0.0&same=1&gate=none&gated=stable#done",
                 Some("dev")
             ),
             "feed dev does not require approval, so A 1.0.0 needs none there; nothing \
