@@ -46,6 +46,13 @@ sudo security add-trusted-cert -d -r trustRoot \
   -k /Library/Keychains/System.keychain cert.pem
 ```
 
+or, without `sudo`, for your own user only (macOS asks for your password):
+
+```bash
+security add-trusted-cert -r trustRoot \
+  -k ~/Library/Keychains/login.keychain-db cert.pem
+```
+
 On **Debian or Ubuntu**:
 
 ```bash
@@ -53,18 +60,76 @@ sudo cp cert.pem /usr/local/share/ca-certificates/yanuget.crt
 sudo update-ca-certificates
 ```
 
-For **one shell only** (.NET on Linux and macOS reads the OpenSSL bundle this
-names; the repository's end-to-end test does the same):
+On **Fedora, RHEL and their relatives**:
 
 ```bash
-cat /etc/ssl/certs/ca-certificates.crt cert.pem > bundle.pem
+sudo cp cert.pem /etc/pki/ca-trust/source/anchors/yanuget.crt
+sudo update-ca-trust
+```
+
+On **Linux, for one shell only**, which changes nothing on the machine and is
+the gentlest way to try a server out: .NET on Linux reads the OpenSSL bundle
+`SSL_CERT_FILE` names, so a bundle of the system's roots plus `cert.pem` is
+trusted by every `dotnet` started from this shell (the repository's end-to-end
+test does the same). The system bundle is
+`/etc/ssl/certs/ca-certificates.crt` on Debian and Ubuntu and
+`/etc/pki/tls/certs/ca-bundle.crt` on Fedora and RHEL; the loop takes whichever
+exists:
+
+```bash
+for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+  [ -f "$f" ] && cat "$f"
+done > bundle.pem
+cat cert.pem >> bundle.pem
 export SSL_CERT_FILE="$PWD/bundle.pem"
 ```
+
+This does not work on macOS: .NET there checks certificates against the
+keychain and ignores `SSL_CERT_FILE`. Use the per-user keychain above instead.
 
 The generated certificate is valid for `localhost` and for the host name in
 `base_url` *at the time it was generated*. If you set or change `base_url`
 later, delete `{data_dir}/tls/` and restart so a certificate with the new name
 is generated, then trust that one.
+
+### Removing the certificate
+
+A trusted root stays trusted after the server is gone, and the generated one is
+valid for a very long time. When you are done with a server, take its
+certificate out again; each command needs the same `cert.pem` you trusted.
+
+On **Windows**, as administrator:
+
+```powershell
+Remove-Item "Cert:\LocalMachine\Root\$((Get-PfxCertificate cert.pem).Thumbprint)"
+```
+
+On **macOS** (the second pair for the per-user variant, without `sudo`):
+
+```bash
+hash=$(openssl x509 -in cert.pem -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)
+sudo security remove-trusted-cert -d cert.pem
+sudo security delete-certificate -Z "$hash" /Library/Keychains/System.keychain
+# per user:
+security remove-trusted-cert cert.pem
+security delete-certificate -Z "$hash" ~/Library/Keychains/login.keychain-db
+```
+
+On **Debian or Ubuntu**:
+
+```bash
+sudo rm /usr/local/share/ca-certificates/yanuget.crt
+sudo update-ca-certificates --fresh
+```
+
+On **Fedora or RHEL**:
+
+```bash
+sudo rm /etc/pki/ca-trust/source/anchors/yanuget.crt
+sudo update-ca-trust
+```
+
+The one-shell variant needs nothing: close the shell, or `unset SSL_CERT_FILE`.
 
 ### Names on the certificate
 
@@ -88,6 +153,36 @@ openssl x509 -in cert.pem -noout -ext subjectAltName
 
 Better still, give every client the same name, the one in `base_url`: the
 URLs in the service index are built from it, so clients end up there anyway.
+
+## Plain HTTP for a local try-out
+
+Instead of trusting a certificate, a server only you use can run without TLS.
+Never do this for a server anyone else uses: the push key and every package
+then cross the network in the clear.
+
+```bash
+docker run -d --name yanuget -p 5000:5000 \
+  -e YANUGET_API_KEY=change-me -e YANUGET_TLS_ENABLED=false \
+  -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
+# or, from a release archive: YANUGET_TLS_ENABLED=false YANUGET_API_KEY=change-me ./yanuget
+```
+
+NuGet warns about an `http://` source (`NU1803`), and recent .NET SDKs refuse
+it with `NU1302` unless the source is marked as allowed. Do that in a
+`nuget.config` of the try-out directory, so the exception stays there:
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <add key="yanuget" value="http://localhost:5000/v3/index.json"
+         allowInsecureConnections="true" />
+  </packageSources>
+</configuration>
+```
+
+Every command then uses `--source yanuget` as with HTTPS. `curl` needs no
+extra switch: `curl http://localhost:5000/health/ready`.
 
 ## dotnet CLI
 
@@ -135,8 +230,22 @@ and later use the v3 protocol:
 
 ```powershell
 choco source add -n=yanuget -s="https://host:5000/v3/index.json"
-choco push my-package.1.0.0.nupkg -s="https://host:5000/v3/index.json" -k="$env:YANUGET_API_KEY"
-choco install my-package --source=yanuget
+choco push contoso-hello.1.0.0.nupkg -s="https://host:5000/v3/index.json" -k="$env:YANUGET_API_KEY"
+choco install contoso-hello --source=yanuget
+```
+
+`choco install` and `choco source add` change the machine, so run them in an
+elevated PowerShell (*Run as administrator*).
+
+No package to push yet? `choco new` writes a package skeleton and `choco pack`
+builds it. The generated install script downloads an installer that is not
+named yet; for a first try, remove the scripts, and the package installs
+without running anything:
+
+```powershell
+choco new contoso-hello --version=1.0.0
+Remove-Item contoso-hello\tools\*.ps1
+choco pack contoso-hello\contoso-hello.nuspec   # writes contoso-hello.1.0.0.nupkg
 ```
 
 For a read-gated feed, add `-u=any -p="<read key>"` to `choco source add`.

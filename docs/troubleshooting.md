@@ -36,6 +36,15 @@ used is not on the certificate; see
 generated certificate, it was probably created before `base_url` was set:
 delete `{data_dir}/tls/` and restart.
 
+### `NU1302` or `NU1803`: the source uses `http://`
+
+NuGet warns about a source on plain HTTP (`NU1803`), and recent .NET SDKs
+refuse it outright (`NU1302`). For a server only you use, mark the source with
+`allowInsecureConnections="true"` in `nuget.config`, as
+[Plain HTTP for a local try-out](clients.md#plain-http-for-a-local-try-out)
+shows. For a server others use, turn TLS back on, or put it behind a reverse
+proxy with a certificate ([TLS](configuration.md#tls)).
+
 ### Restore works, but URLs point at the wrong host or `http://`
 
 The URLs the service index hands out come from `base_url`, or, without it, from
