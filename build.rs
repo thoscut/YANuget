@@ -24,8 +24,9 @@ a{color:#0b6bcb}</style></head><body>\
 <p>This build of YANuget did not include the rendered documentation site. \
 Build it with <code>mkdocs build</code> (see <code>requirements-docs.txt</code>) and rebuild, \
 or use an official release binary or container image, which ship the full docs.</p>\
-<p>The Markdown sources live in the <code>docs/</code> directory of \
-<a href=\"https://github.com/thoscut/yanuget\">the repository</a>.</p>\
+<p>The Markdown sources of this version's documentation are readable on GitHub: \
+<a href=\"https://github.com/thoscut/yanuget/tree/v{VERSION}/docs\">\
+<code>docs/</code> at v{VERSION}</a>.</p>\
 </body></html>";
 
 fn main() {
@@ -45,7 +46,12 @@ fn main() {
     if source.join("index.html").exists() {
         copy_tree(source, &staged);
     } else {
-        fs::write(staged.join("index.html"), PLACEHOLDER).expect("write placeholder docs index");
+        // The link points at the sources of the release this version number
+        // names, not at the default branch, whose docs may describe settings
+        // this build does not have.
+        let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION set by cargo");
+        let page = PLACEHOLDER.replace("{VERSION}", &version);
+        fs::write(staged.join("index.html"), page).expect("write placeholder docs index");
     }
 
     println!("cargo:rerun-if-changed=build.rs");
