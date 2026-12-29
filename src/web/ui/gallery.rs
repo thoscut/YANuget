@@ -508,9 +508,16 @@ fn first_run_panel(urls: &UrlBuilder, self_signed: bool, push_key: bool) -> Stri
     // rather than text in each heading. The stylesheet draws the numbers
     // itself, and a list without markers stops being announced as a list in
     // Safari unless it says so.
+    let plain_http = !self_signed && idx.starts_with("http://");
     let mut snippets = String::new();
     for (label, what, cmd) in FIRST_RUN_STEPS {
-        let cmd = cmd.replace("{index}", &idx);
+        let mut cmd = cmd.replace("{index}", &idx);
+        // Over plain HTTP, the source is marked as allowed where it is added,
+        // as `docs/clients.md` does, or recent SDKs stop with `NU1302`. The
+        // option goes on the command itself, not into a hand edit of the XML.
+        if plain_http && cmd.starts_with("dotnet nuget add source ") {
+            cmd.push_str(" --allow-insecure-connections");
+        }
         // Line by line: a step of two commands keeps its line break, which a
         // `nowrap` option span would otherwise swallow. Each line is a box of
         // its own, so a command that wraps on a narrow screen is indented
@@ -536,13 +543,13 @@ fn first_run_panel(urls: &UrlBuilder, self_signed: bool, push_key: bool) -> Stri
              <a href=\"{}\">Trusting the default certificate</a> shows.</p>",
             escape_html(&urls.app("/docs/clients/#trusting-the-default-certificate")),
         )
-    } else if idx.starts_with("http://") {
+    } else if plain_http {
         format!(
-            "<p class=\"notice\">This feed is served over plain HTTP. Recent .NET SDKs refuse \
-             such a source (<code>NU1302</code>) until it is marked as allowed: after step 3, \
-             add <code>allowInsecureConnections=\"true\"</code> to the <code>yanuget</code> \
-             source in <code>nuget.config</code>, as \
-             <a href=\"{}\">Plain HTTP for a local try-out</a> shows.</p>",
+            "<p class=\"notice warn\">This feed is served over plain HTTP, so step 3 marks the \
+             source as allowed (recent .NET SDKs refuse it with <code>NU1302</code> otherwise). \
+             An SDK that does not know <code>--allow-insecure-connections</code> needs the \
+             <code>nuget.config</code> edit in \
+             <a href=\"{}\">Plain HTTP for a local try-out</a>.</p>",
             escape_html(&urls.app("/docs/clients/#plain-http-for-a-local-try-out")),
         )
     } else {
@@ -551,9 +558,13 @@ fn first_run_panel(urls: &UrlBuilder, self_signed: bool, push_key: bool) -> Stri
     let key = if push_key {
         "<code>&lt;your-push-key&gt;</code> is the key the server was started with \
          (<code>YANUGET_API_KEY</code>)."
+            .to_string()
     } else {
-        "This server has no push key: any value works for <code>--api-key</code>, and \
-         anyone who reaches it can push. Set <code>YANUGET_API_KEY</code> to require one."
+        format!(
+            "This server has no push key, so {}: any value works for <code>--api-key</code>. \
+             Set <code>YANUGET_API_KEY</code> to require one.",
+            crate::config_check::OPEN_FEED
+        )
     };
 
     format!(
@@ -1108,12 +1119,30 @@ mod tests {
             &page_of(&[]),
             &view("", 0, 20),
         );
+        // `D3-1`, `L3-8`: step 3 marks the source as allowed itself, as
+        // `docs/clients.md` does, rather than send people into the XML; and
+        // the notice looks like a warning, not like a confirmation.
         assert!(
-            plain.contains("Recent .NET SDKs refuse such a source (<code>NU1302</code>)"),
+            plain.contains(
+                "<p class=\"notice warn\">This feed is served over plain HTTP, so step 3 marks \
+                 the source as allowed (recent .NET SDKs refuse it with <code>NU1302</code> \
+                 otherwise)."
+            ),
             "{plain}"
         );
         assert!(
-            plain.contains("<code>allowInsecureConnections=\"true\"</code>"),
+            plain.contains(
+                "--configfile nuget.config</span> \
+                 <span class=\"nw\">--allow-insecure-connections</span></span>"
+            ),
+            "{plain}"
+        );
+        assert!(!html.contains("--allow-insecure-connections"), "{html}");
+        assert!(!self_signed.contains("--allow-insecure-connections"));
+        // The one place the option appears is the step that adds the source.
+        assert_eq!(
+            plain.matches("<span class=\"nw\">--allow-insecure-connections</span>").count(),
+            1,
             "{plain}"
         );
         assert!(
@@ -1124,7 +1153,14 @@ mod tests {
             "{plain}"
         );
         // Without a push key, no talk of the key it was started with.
-        assert!(html.contains("This server has no push key"), "{html}");
+        // `D3-10`: in the words of the startup banner and `config check`.
+        assert!(
+            html.contains(&format!(
+                "This server has no push key, so {}:",
+                crate::config_check::OPEN_FEED
+            )),
+            "{html}"
+        );
         assert!(
             !html.contains("is the key the server was started with"),
             "{html}"
@@ -1186,6 +1222,15 @@ mod tests {
             .map(|l| l.trim().to_string())
             .collect();
         assert_eq!(shown, documented);
+        // `D3-1`: over plain HTTP, step 3 is the line `docs/clients.md`
+        // puts in its place.
+        let clients = include_str!("../../../docs/clients.md");
+        let http_line = "dotnet nuget add source http://localhost:5000/v3/index.json -n yanuget \
+                         --configfile nuget.config --allow-insecure-connections";
+        assert!(clients.contains(http_line), "docs/clients.md lacks {http_line:?}");
+        let plain = first_run_panel(&UrlBuilder::new("http://localhost:5000"), false, true);
+        let text = text_of(&plain);
+        assert!(text.contains(&format!("Copy{http_line}Push")), "{text}");
         // And the README walks through the same commands.
         let readme = include_str!("../../../README.md").replace("\\\n  ", "");
         for line in &documented {

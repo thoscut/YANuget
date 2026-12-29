@@ -245,12 +245,14 @@ impl FeedWarning {
     }
 }
 
+/// What a feed without a push key means, in the same words wherever it is
+/// said: this warning, the startup banner and the first-run page (`D3-10`).
+pub const OPEN_FEED: &str = "push and delete are open to anyone who can reach the server";
+
 /// A feed anyone may push to and delete from.
 fn open_feed_warnings(feed: &ResolvedFeed) -> Vec<FeedWarning> {
     if feed.api_keys.is_empty() {
-        vec![FeedWarning::own(
-            "no push key, so push and delete are open to anyone who can reach the server",
-        )]
+        vec![FeedWarning::own(format!("no push key, so {OPEN_FEED}"))]
     } else {
         Vec::new()
     }

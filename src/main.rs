@@ -601,8 +601,9 @@ fn banner(
         };
         let _ = write!(
             out,
-            "\n  {warn}!{off}  No push key configured{which} \u{2014} push and delete are open to \
-             anyone who can reach this port.\n     Set {bold}YANUGET_API_KEY{off} to require one.\n"
+            "\n  {warn}!{off}  No push key configured{which} \u{2014} {open}.\n     \
+             Set {bold}YANUGET_API_KEY{off} to require one.\n",
+            open = yanuget::config_check::OPEN_FEED,
         );
     }
     out.push('\n');
@@ -1493,7 +1494,10 @@ mod tests {
             c.feeds[1].api_key = Some("a-key-long-enough-for-anything-0123".into());
         });
         assert!(
-            out.contains("No push key configured for dev \u{2014}"),
+            out.contains(
+                "No push key configured for dev \u{2014} push and delete are open to anyone who \
+                 can reach the server.\n"
+            ),
             "{out}"
         );
         // A single implicit feed has nothing to name.
