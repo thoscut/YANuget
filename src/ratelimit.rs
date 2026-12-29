@@ -429,7 +429,8 @@ fn log_lockout(ip: IpAddr, failures: &RateLimiter, forwarding_ignored: bool) {
              (rate_limit.max_failed_auth); requests with a key, a correct one \
              included, are refused until the window passes. This address sent \
              X-Forwarded-* headers that were ignored because trusted_proxies does \
-             not list it, so every client behind it is locked out too"
+             not list it: if it is a reverse proxy, every client behind it is \
+             locked out too"
         );
     } else {
         tracing::warn!(

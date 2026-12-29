@@ -243,6 +243,9 @@ pub struct FeedMeta {
     /// The target feed's own admin key. Copying or moving a version into a
     /// feed takes that feed's admin credentials, not just this one's.
     pub admin: AdminAuth,
+    /// Anyone may read the feed (no `read_api_key`), so a message to the
+    /// holder of another feed's key may name it as holding a version.
+    pub readable_by_all: bool,
 }
 
 impl FeedMeta {
@@ -255,6 +258,7 @@ impl FeedMeta {
             allow_overwrite: feed.allow_overwrite,
             license_policy: feed.license_policy.clone(),
             admin: AdminAuth::new(feed.admin_api_key.clone()),
+            readable_by_all: !ReadAuth::new(feed.read_api_key.clone()).is_enabled(),
         }
     }
 }

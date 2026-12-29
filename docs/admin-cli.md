@@ -27,8 +27,11 @@ policy, …) and exits `1`. The line names the feed when there are several
 (`approved Contoso.Utils 1.4.0 in feed production`), and says when nothing
 changed because the version already was in that state
 (`Contoso.Utils 1.4.0 was already approved in feed production; nothing
-changed`, still exit `0`). A promotion into a feed with `requires_approval`
-says that the version is pending there.
+changed`, still exit `0`). `approve` in a feed without `requires_approval`
+says so, and names the feed that has it when there is exactly one
+(`feed dev does not require approval, …; nothing changed. Did you mean --feed
+stable?`). A promotion into a feed with `requires_approval` says that the
+version is pending there.
 
 ### Which server, which key
 
@@ -54,10 +57,15 @@ yanuget admin --url https://nuget.example.com --ca-cert /etc/ssl/internal-ca.pem
 
 - `--url` (or `YANUGET_ADMIN_URL`) is the address clients use, without the
   feed; `--feed` adds `/{feed}`. Without `--feed` the command acts on the root
-  feed, which is right only for a server with no `[[feeds]]`.
+  feed, which is right only for a server with no `[[feeds]]`; against one
+  with several feeds it says so and lists those anyone can read.
 - The key comes from `--admin-key-file`, else `YANUGET_ADMIN_KEY`, else the
   configuration. There is no flag for the key itself: a value on the command
-  line is visible to every local user in `ps`.
+  line is visible to every local user in `ps`. When the server refuses the
+  key, the message says which of these it came from. Correct that one before
+  trying again: every wrong key counts toward `rate_limit.max_failed_auth`,
+  and once that is spent the address is locked out until the window ends,
+  the right key included.
 - `--ca-cert` adds a PEM bundle of CA certificates to the system's, for a
   server with a certificate from an internal CA.
 

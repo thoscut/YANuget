@@ -60,6 +60,14 @@ pub(super) async fn push_package(
         } else {
             DeleteForGood::No
         },
+        // `P2-6`: a refusal names the feed that holds the version only where
+        // anyone may read that feed anyway.
+        nameable_feeds: state
+            .feeds
+            .iter()
+            .filter(|f| f.readable_by_all && f.name != state.feed.name)
+            .map(|f| f.name.clone())
+            .collect(),
     };
     let state = state.clone();
     let warnings = detached(async move {
@@ -136,12 +144,14 @@ fn push_warnings(
     let id = &result.id;
     let mut warnings = Vec::new();
     if result.pending {
+        // The address goes last and without a full stop: ids hold dots, and
+        // a terminal that links it would take a trailing one along (`P2-10`).
         let place = feed_base
-            .map(|base| format!(" at {base}/admin/packages/{}", id.to_lowercase()))
-            .unwrap_or_default();
+            .map(|base| format!(" (admin page: {base}/admin/packages/{})", id.to_lowercase()))
+            .unwrap_or_else(|| ".".to_string());
         warnings.push(format!(
             "{id} {v} is pending in feed {feed}: clients will not see it until an admin \
-             approves it{place}."
+             approves it{place}"
         ));
     }
     if let Some(reason) = &result.flag_reason {
@@ -158,8 +168,9 @@ fn push_warnings(
             .collect();
         warnings.push(format!(
             "{id} {v} was flagged by the license policy of feed {feed}: {reason}. The \
-             version was accepted, and an admin may still disable it; to pass the policy, \
-             publish it under an allowed license."
+             version was accepted and is marked; an admin may disable it. If the license \
+             is acceptable to you, ask an admin to add it to license_policy.allowed; \
+             otherwise publish a new version under an allowed license."
         ));
     }
     if pruned > 0 {
@@ -430,15 +441,20 @@ mod tests {
             flag_reason: Some("license \"GPL-3.0-only\" is not allowed".into()),
         };
         let warnings = push_warnings("stable", Some("https://nuget.test/stable"), &result, 0);
+        // `P2-10`: the address ends the warning, with no full stop to be
+        // taken along into it.
         assert_eq!(
             warnings[0],
             "Gpl.Thing 1.0.0 is pending in feed stable: clients will not see it until an \
-             admin approves it at https://nuget.test/stable/admin/packages/gpl.thing."
+             admin approves it (admin page: https://nuget.test/stable/admin/packages/gpl.thing)"
         );
+        // `P2-9`: ways out a pusher of someone else's package can take.
         assert!(
             warnings[1].ends_with(
-                "The version was accepted, and an admin may still disable it; to pass the \
-                 policy, publish it under an allowed license."
+                "The version was accepted and is marked; an admin may disable it. If the \
+                 license is acceptable to you, ask an admin to add it to \
+                 license_policy.allowed; otherwise publish a new version under an allowed \
+                 license."
             ),
             "{}",
             warnings[1]

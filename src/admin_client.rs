@@ -68,6 +68,8 @@ pub struct AdminClient {
     key: String,
     /// The feed's name, for the confirmation line, when it is worth saying.
     feed: Option<String>,
+    /// Where the key came from, for the message when it is refused.
+    key_origin: Option<String>,
 }
 
 impl std::fmt::Debug for AdminClient {
@@ -134,7 +136,17 @@ impl AdminClient {
             feed_url: feed_url.trim_end_matches('/').to_string(),
             key: key.to_string(),
             feed: None,
+            key_origin: None,
         })
+    }
+
+    /// Say where the key came from ("--admin-key-file wk") when the server
+    /// refuses it: the place to correct is that one, not the server's
+    /// configuration, and every further try counts toward a lockout.
+    #[must_use]
+    pub fn key_from(mut self, origin: &str) -> Self {
+        self.key_origin = Some(origin.to_string());
+        self
     }
 
     /// Name the feed in the line [`Self::run`] returns ("approved A 1.0.0
@@ -213,10 +225,7 @@ impl AdminClient {
             })?;
         match resp.status() {
             s if s.is_success() => {}
-            StatusCode::UNAUTHORIZED => bail!(
-                "the admin key was refused by {} (check the feed's admin_api_key)",
-                crate::mirror::redact_url(&self.feed_url)
-            ),
+            StatusCode::UNAUTHORIZED => bail!("{}", self.refused()),
             StatusCode::NOT_FOUND => {
                 // The package page is missing both when the package is not
                 // in this feed and when the feed has no admin area at all;
@@ -228,6 +237,15 @@ impl AdminClient {
                     .send()
                     .await?;
                 if dashboard.status() == StatusCode::NOT_FOUND {
+                    // `D2-9`: at a server whose feeds all have their own
+                    // address, the root has no admin area because it is no
+                    // feed; the feed was not named, not misconfigured.
+                    if let Some(feeds) = self.feeds_at_root().await {
+                        bail!(
+                            "{} hosts several feeds{feeds}; pick one with --feed",
+                            crate::mirror::redact_url(&self.feed_url)
+                        );
+                    }
                     bail!(
                         "{} has no admin area: the feed does not exist there, or it has \
                          no admin_api_key",
@@ -243,6 +261,53 @@ impl AdminClient {
         }
         let page = resp.text().await?;
         extract_csrf(&page).context("the admin page carries no CSRF token")
+    }
+}
+
+impl AdminClient {
+    /// Why the server answered `401`: which key it refused, where that key
+    /// came from, and that trying again with it leads to a lockout.
+    fn refused(&self) -> String {
+        let key = match &self.key_origin {
+            Some(origin) => format!("the admin key from {origin}"),
+            None => "the admin key".to_string(),
+        };
+        format!(
+            "{key} was refused by {}; each wrong key counts toward \
+             rate_limit.max_failed_auth, after which this address is locked out until \
+             the window ends",
+            crate::mirror::redact_url(&self.feed_url)
+        )
+    }
+
+    /// The feeds a server with no root feed names, as " (a, b)" (empty when
+    /// it names none), or `None` when the URL is not such a server's root.
+    /// Its `/v3/index.json` answers `404` with `this server has no root feed;
+    /// use /a/v3/index.json or /b/v3/index.json`, listing only the feeds
+    /// anyone may read.
+    async fn feeds_at_root(&self) -> Option<String> {
+        let resp = self
+            .http
+            .get(format!("{}/v3/index.json", self.feed_url))
+            .send()
+            .await
+            .ok()?;
+        if resp.status() != StatusCode::NOT_FOUND {
+            return None;
+        }
+        let body: serde_json::Value = resp.json().await.ok()?;
+        let hint = body.get("error")?.as_str()?;
+        let rest = hint.strip_prefix("this server has no root feed")?;
+        let names: Vec<&str> = rest
+            .split([' ', ','])
+            .filter_map(|w| w.strip_suffix("/v3/index.json")?.strip_prefix('/'))
+            .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('<'))
+            .collect();
+        Some(if names.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", names.join(", "))
+        })
     }
 }
 
@@ -327,6 +392,23 @@ fn describe(action: Action, id: &str, version: &str, location: &str, feed: Optio
         }
     }
     let place = feed.map(|f| format!(" in feed {f}")).unwrap_or_default();
+    // `P2-7`: "already approved" in a feed that approves nothing reads as if
+    // someone had; most likely another feed was meant.
+    if action == Action::Approve && field("gate").as_deref() == Some("none") {
+        let which = feed.map_or_else(|| "this feed".to_string(), |f| format!("feed {f}"));
+        let meant = field("gated")
+            .filter(|g| {
+                !g.is_empty()
+                    && g.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
+            .map(|g| format!(". Did you mean --feed {g}?"))
+            .unwrap_or_default();
+        return format!(
+            "{which} does not require approval, so {id} {version} needs none there; \
+             nothing changed{meant}"
+        );
+    }
     if field("done").as_deref() == Some(action.route()) && field("same").is_some() {
         return format!(
             "{id} {version} was already {}{place}; nothing changed",
@@ -436,6 +518,30 @@ mod tests {
                 Some("stable")
             ),
             "A 1.0.0 was already approved in feed stable; nothing changed"
+        );
+        // `P2-7`: approving in a feed without approvals is said to be that,
+        // with the feed that has them.
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                "/dev/admin/packages/a?done=approve&v=1.0.0&same=1&gate=none&gated=stable",
+                Some("dev")
+            ),
+            "feed dev does not require approval, so A 1.0.0 needs none there; nothing \
+             changed. Did you mean --feed stable?"
+        );
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                "/admin/packages/a?done=approve&v=1.0.0&same=1&gate=none",
+                None
+            ),
+            "this feed does not require approval, so A 1.0.0 needs none there; nothing \
+             changed"
         );
         assert_eq!(
             describe(

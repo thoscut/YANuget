@@ -82,6 +82,8 @@ tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls", "http2"] }
 # The tests gzip and gunzip bodies (compressed responses, mirrored feeds).
 flate2 = "1"
+# A paused clock (`start_paused`), for tests of what happens over time.
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 opt-level = 3

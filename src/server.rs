@@ -515,8 +515,24 @@ mod tests {
 
     /// `T1-7`: a run of refusals logs its first at once, then one count per
     /// interval, and a new run once an interval has passed without any.
-    #[tokio::test]
+    ///
+    /// On a paused clock (`T2-8`): each `advance` moves it on at once, then
+    /// lets the burst's task run, so the outcome does not depend on how busy
+    /// the machine is.
+    #[tokio::test(start_paused = true)]
     async fn a_burst_logs_its_first_event_and_then_counts() {
+        // Lets the burst's task run: before the clock moves, so that it
+        // starts its interval, and after, so that it ends it.
+        async fn settle() {
+            for _ in 0..4 {
+                tokio::task::yield_now().await;
+            }
+        }
+        async fn pass(d: Duration) {
+            settle().await;
+            tokio::time::advance(d).await;
+            settle().await;
+        }
         let lines = Arc::new(Mutex::new(Vec::<String>::new()));
         let (started, summed) = (lines.clone(), lines.clone());
         let burst = Burst::new(
@@ -542,13 +558,13 @@ mod tests {
             burst.record(Some(b), &error);
         }
         assert_eq!(*lines.lock().unwrap(), ["start 192.0.2.1:1000"]);
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        pass(Duration::from_millis(750)).await;
         assert_eq!(
             *lines.lock().unwrap(),
             ["start 192.0.2.1:1000", "50 more, first 192.0.2.2:2000"]
         );
         // A quiet interval ends the run; the next event starts a new one.
-        tokio::time::sleep(Duration::from_millis(750)).await;
+        pass(Duration::from_millis(750)).await;
         burst.record(None, &error);
         assert_eq!(lines.lock().unwrap().len(), 3);
         assert_eq!(lines.lock().unwrap()[2], "start unknown");

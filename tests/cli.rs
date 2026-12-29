@@ -184,6 +184,14 @@ async fn admin_acts_on_the_local_server_by_the_name_it_serves() {
     };
     let wrong = disable("not-the-key").output().await.unwrap();
     assert!(!wrong.status.success(), "{}", text(&wrong));
+    // `P2-8`: the message names where the refused key came from, and that
+    // trying on leads to a lockout.
+    assert!(
+        text(&wrong).contains("the admin key from YANUGET_ADMIN_KEY was refused"),
+        "{}",
+        text(&wrong)
+    );
+    assert!(text(&wrong).contains("max_failed_auth"), "{}", text(&wrong));
     assert!(served(port, "gated").await);
     let disabled = disable(ADMIN_KEY).output().await.unwrap();
     assert!(disabled.status.success(), "{}", text(&disabled));
