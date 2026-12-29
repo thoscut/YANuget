@@ -41,9 +41,10 @@ key as the password. A package's gallery page links to its admin page
 ("Manage versions").
 
 The dashboard at `/admin` lists the feed's packages with pending ones first.
-Each row carries badges with the number of pending and flagged versions, the
-filters **All**, **Pending** and **Flagged** narrow the list
-(`/admin?filter=pending`), and long lists are paged.
+Each row carries badges with the number of its pending, flagged, disabled,
+pinned and unlisted versions; the filters **All**, **Pending**, **Flagged**
+and **Disabled** narrow the list (`/admin?filter=pending`), and long lists are
+paged.
 
 ## Version states
 
@@ -83,13 +84,15 @@ for all of them.
   package, symbols and attached files are removed from disk. A delete cannot be
   undone; the confirmation says when a version is pinned. In a mirror feed the
   deleted version is not fetched again.
-* **Detach** an attached file from a version.
+* **Delete** an attached file from a version.
 
 To remove a whole package, tick all its versions and delete them.
 
 After each action the page says what it did, or that the version already was
-in that state. The dashboard marks packages with disabled or pinned versions,
-and its **Disabled** filter finds every package with a disabled version.
+in that state. After an action on several versions it counts only those it
+changed and names the ones that already were in that state ("Pinned 1 of 2
+versions of Acme.Logging (2.8.0) … 2.7.4 was already pinned"), or says that
+nothing changed.
 
 ## Internalizer reports
 

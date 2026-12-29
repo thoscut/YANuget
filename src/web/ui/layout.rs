@@ -121,7 +121,7 @@ a.tag{text-decoration:none}a.tag:hover{border-color:var(--ink)}\
 color:var(--pencil);font-size:12px;font-weight:700;line-height:18px;vertical-align:.15em;white-space:nowrap}\
 .badge.pre{color:var(--warn);border-style:dashed}\
 .badge.pin{color:var(--ink)}\
-.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}\
+.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}.badge.off{text-decoration:line-through}\
 .atbl tr.off td:not(:last-child){color:var(--pencil)}\
 .doomed{color:var(--dangerfg)}\
 .notice{margin:0 0 24px;padding:12px 16px;background:var(--stock);border:2px solid var(--ink);border-radius:8px;font-weight:600}\

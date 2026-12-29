@@ -265,11 +265,11 @@ async fn detaching_a_file_from_the_admin_page_says_so() {
         .await
         .unwrap();
     assert!(
-        page.contains(">Removed the file Base.wim from Detach.Pkg 1.0.0.</p>"),
+        page.contains(">Deleted the file Base.wim from Detach.Pkg 1.0.0.</p>"),
         "{page}"
     );
     assert!(
-        page.contains("<title>Removed Base.wim \u{2014} Admin"),
+        page.contains("<title>Deleted Base.wim \u{2014} Admin"),
         "{page}"
     );
 }

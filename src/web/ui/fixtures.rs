@@ -89,6 +89,7 @@ pub(super) fn dashboard(
         take,
         default_take: 20,
         notice: None,
+        moves: false,
     }
 }
 

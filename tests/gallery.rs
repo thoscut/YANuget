@@ -194,6 +194,45 @@ async fn the_selection_form_says_what_it_did_and_lists_again() {
     let page = admin_html(&server, "/admin/packages/many.pkg?done=pin&v=1.0.0,3.0.0").await;
     assert!(!page.contains("Pinned 2"), "{page}");
 
+    // `D3-3`: a selection counts only what it changed, and names the rest.
+    let pin = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=pin&v=2.0.0&v=3.0.0").await;
+    let to = location(&pin);
+    assert_eq!(
+        to,
+        "/admin/packages/many.pkg?done=pin&v=2.0.0,3.0.0&same=2.0.0#done"
+    );
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            ">Pinned 1 of 2 versions of Many.Pkg (3.0.0): retention never deletes it. 2.0.0 was \
+             already pinned.</p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Pinned 3.0.0 \u{2014} Admin"),
+        "{page}"
+    );
+    let enable = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=enable&v=1.0.0&v=2.0.0").await;
+    let to = location(&enable);
+    assert_eq!(
+        to,
+        "/admin/packages/many.pkg?done=enable&v=1.0.0,2.0.0&same=1#done"
+    );
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            ">2 versions of Many.Pkg (1.0.0, 2.0.0) were already enabled; nothing changed.</p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Nothing changed \u{2014} Admin"),
+        "{page}"
+    );
+    let unpin = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=unpin&v=3.0.0").await;
+    location(&unpin);
+
     // Two versions unlisted by a client, listed again in one go.
     for v in ["2.0.0", "3.0.0"] {
         let unlist = server
