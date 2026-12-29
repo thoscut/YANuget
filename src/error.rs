@@ -72,8 +72,9 @@ pub enum Error {
     InsufficientStorage(String),
 
     /// The request conflicts with the resource's current state (for example
-    /// a resumable upload continued from the wrong offset).
-    #[error("conflict: {0}")]
+    /// a resumable upload continued from the wrong offset). The status says
+    /// "conflict"; the message is only the why, like [`Error::VersionExists`].
+    #[error("{0}")]
     Conflict(String),
 
     /// The caller is known, but the action is not allowed here.
@@ -188,8 +189,9 @@ impl IntoResponse for Error {
     }
 }
 
-/// Longest reason phrase sent; clients print it on one line.
-const MAX_REASON: usize = 400;
+/// Longest reason phrase sent; clients print it on one line. Room for the
+/// longest refused re-push (state, rule, a new version and a delete for good).
+pub(crate) const MAX_REASON: usize = 480;
 
 /// `message` as an HTTP/1 reason phrase: printable ASCII only (a CR or LF
 /// could otherwise end the status line early), anything else replaced, and

@@ -336,6 +336,8 @@ pub async fn run_with_space(
         unlisted: false,
         // Advice for a person pushing by hand.
         delete_for_good: indexing::DeleteForGood::No,
+        // Advice for a person pushing by hand.
+        nameable_feeds: Vec::new(),
     };
 
     let outcomes: Vec<Outcome> = stream::iter(work)

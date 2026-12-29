@@ -766,7 +766,8 @@ Errors return the appropriate status with a JSON body `{ "error": "<message>" }`
 are also sent as the HTTP/1 reason phrase — the part of a failed request that
 NuGet and Chocolatey print, e.g. `409 (Contoso.Utils 1.0.0 already exists in
 this feed, and overwriting is off (allow_overwrite = false). Push it as a new
-version, such as 1.0.0.20260930. Or delete it for good first.)`. `5xx`
+version, such as 1.0.1 (for Chocolatey, a package fix version such as
+1.0.0.20260930).)`. `5xx`
 responses return a generic `internal server error`: the underlying I/O,
 SQL or upstream detail would otherwise disclose filesystem paths, queries and
 upstream URLs, so it goes to the server log only.
