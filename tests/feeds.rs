@@ -120,6 +120,15 @@ async fn the_root_names_the_feeds_instead_of_a_bare_404() {
     };
     let nope = get("/nope", "text/html").await.unwrap();
     assert_eq!(nope.status(), reqwest::StatusCode::NOT_FOUND);
+    // Which of the two depends on `Accept`, and caches are told so.
+    assert!(
+        nope.headers()
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("Accept")),
+        "{:?}",
+        nope.headers()
+    );
     let page = nope.text().await.unwrap();
     assert!(page.contains("Page not found"), "{page}");
     assert!(
@@ -130,11 +139,38 @@ async fn the_root_names_the_feeds_instead_of_a_bare_404() {
     let json = get("/nope", "application/json").await.unwrap();
     assert_eq!(json.status(), reqwest::StatusCode::NOT_FOUND);
     assert!(json.text().await.unwrap().contains("no root feed"));
-    // Under a feed's prefix as well.
-    let under = get("/stable/admin/", "text/html").await.unwrap();
+    // `D3-4`: under a feed's prefix, that feed's own "Not found", not the
+    // list of feeds that names the feed it was in; with a trailing slash,
+    // first the address without it.
+    let under = get("/stable/nope", "text/html").await.unwrap();
     assert_eq!(under.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(
+        under
+            .headers()
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("Accept")),
+        "{:?}",
+        under.headers()
+    );
     let page = under.text().await.unwrap();
-    assert!(page.contains("Page not found"), "{page}");
+    assert!(!page.contains("Page not found"), "{page}");
+    assert!(page.contains("<h1 class=\"title\">Not found</h1>"), "{page}");
+    assert!(
+        page.contains("<a href=\"/stable\">Back to the package list</a>"),
+        "{page}"
+    );
+    let json = get("/stable/nope", "application/json").await.unwrap();
+    assert_eq!(json.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(!json.text().await.unwrap().contains("no root feed"));
+    let slashed = get("/stable/admin/?x=1", "text/html").await.unwrap();
+    assert_eq!(slashed.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(slashed.headers()["location"], "/stable/admin?x=1");
+    // A read-gated feed, which the root page does not name, is not named
+    // here either.
+    let gated = get("/private/nope", "text/html").await.unwrap();
+    assert_eq!(gated.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(gated.text().await.unwrap().contains("Page not found"));
     // A feed's address with a slash leads to the feed.
     let slash = get("/stable/", "text/html").await.unwrap();
     assert_eq!(slash.status(), reqwest::StatusCode::PERMANENT_REDIRECT);

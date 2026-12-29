@@ -147,39 +147,85 @@ pub fn build_app(states: Vec<AppState>) -> Router {
 ///
 /// A feed's address with a trailing slash (`/stable/`) is sent to the feed
 /// (`/stable`): nested under its prefix, the gallery's `/` is the bare
-/// prefix. A browser gets the feeds on a styled 404 rather than a blank
-/// page; a script that asks for JSON gets the hint at the service indexes.
+/// prefix. Inside a feed, an address with a trailing slash goes to the one
+/// without (`/stable/admin/` to `/stable/admin`), and any other unknown
+/// address gets that feed's own "Not found" page, as on a single-feed
+/// server, rather than the root's list of feeds that names the feed it was
+/// in (`D3-4`). A read-gated feed, which the root page does not name, keeps
+/// the root page. Elsewhere a browser gets the feeds on a styled 404; a
+/// script that asks for JSON (and not for HTML) gets the hint at the service
+/// indexes. Which of the two depends on `Accept`, so the answer says so.
 fn root_fallback(
     states: &[AppState],
     page: String,
     hint: String,
-) -> impl Fn(axum::http::Uri, axum::http::HeaderMap) -> std::future::Ready<axum::response::Response>
+) -> impl Fn(
+    axum::http::Method,
+    axum::http::Uri,
+    axum::http::HeaderMap,
+) -> std::future::Ready<axum::response::Response>
        + Clone
        + Send
        + Sync
        + 'static {
     use axum::response::IntoResponse;
-    let prefixes: Vec<String> = states.iter().map(|s| s.feed.prefix.clone()).collect();
-    move |uri: axum::http::Uri, headers: axum::http::HeaderMap| {
+    let states: Vec<AppState> = states.to_vec();
+    move |method: axum::http::Method, uri: axum::http::Uri, headers: axum::http::HeaderMap| {
         let path = uri.path();
-        let response = if let Some(feed) = path
-            .strip_suffix('/')
-            .filter(|p| prefixes.iter().any(|prefix| prefix == p))
-        {
+        let redirect = |to: &str| {
             let target = match uri.query() {
-                Some(q) => format!("{feed}?{q}"),
-                None => feed.to_string(),
+                Some(q) => format!("{to}?{q}"),
+                None => to.to_string(),
             };
             axum::response::Redirect::permanent(&target).into_response()
-        } else if middleware::wants_json_only(&headers) {
-            (
+        };
+        // The feed whose prefix the path is under, and what follows it.
+        let inside = states.iter().find_map(|s| {
+            path.strip_prefix(s.feed.prefix.as_str())
+                .filter(|rest| rest.starts_with('/'))
+                .map(|rest| (s, rest))
+        });
+        let json_only = middleware::wants_json_only(&headers);
+        let mut response = match inside {
+            Some((s, "/")) => redirect(&s.feed.prefix),
+            Some((_, rest))
+                if rest.len() > 1
+                    && rest.ends_with('/')
+                    && matches!(method, axum::http::Method::GET | axum::http::Method::HEAD) =>
+            {
+                redirect(path.trim_end_matches('/'))
+            }
+            Some((s, _)) if !s.feed.read_auth.is_enabled() => {
+                if json_only {
+                    (
+                        axum::http::StatusCode::NOT_FOUND,
+                        axum::Json(serde_json::json!({ "error": "not found" })),
+                    )
+                        .into_response()
+                } else {
+                    let page = ui::error_page(
+                        &s.url_builder(&headers),
+                        axum::http::StatusCode::NOT_FOUND,
+                        s.feed.admin.is_enabled(),
+                        false,
+                        None,
+                    );
+                    (axum::http::StatusCode::NOT_FOUND, Html(page)).into_response()
+                }
+            }
+            _ if json_only => (
                 axum::http::StatusCode::NOT_FOUND,
                 axum::Json(serde_json::json!({ "error": hint })),
             )
-                .into_response()
-        } else {
-            (axum::http::StatusCode::NOT_FOUND, Html(page.clone())).into_response()
+                .into_response(),
+            _ => (axum::http::StatusCode::NOT_FOUND, Html(page.clone())).into_response(),
         };
+        if response.status() == axum::http::StatusCode::NOT_FOUND {
+            response.headers_mut().append(
+                axum::http::header::VARY,
+                axum::http::HeaderValue::from_static("Accept"),
+            );
+        }
         std::future::ready(response)
     }
 }
