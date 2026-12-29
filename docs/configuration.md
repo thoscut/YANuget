@@ -15,7 +15,7 @@ A fully commented template lives in
 | --- | --- | --- | --- | --- |
 | `host` | `YANUGET_HOST` | IP | `0.0.0.0` | Interface to bind. |
 | `port` | `YANUGET_PORT` | int | `5000` | TCP port. |
-| `base_url` | `YANUGET_BASE_URL` | string | *(per-request)* | External base URL. Set it whenever you know the public address, and always behind a proxy. If unset, derived from `Host`, and from `X-Forwarded-*` only when the peer is in `trusted_proxies`. When set, requests for any other host get `421` (see [Host validation](#host-validation)). |
+| `base_url` | `YANUGET_BASE_URL` | string | *(per-request)* | External base URL: an absolute `http://` or `https://` URL, optionally with a path, without query, fragment or credentials (anything else is refused at startup). Set it whenever you know the public address, and always behind a proxy. If unset, derived from `Host`, and from `X-Forwarded-*` only when the peer is in `trusted_proxies`. When set, requests for any other host get `421` (see [Host validation](#host-validation)). |
 | `allowed_hosts` | `YANUGET_ALLOWED_HOSTS` | string[] | `[]` | Further host names the server answers to (env: comma-separated). `*` accepts any. |
 | `cors_allowed_origins` | *(TOML only)* | string[] | `[]` | Browser origins allowed to read the server cross-origin, e.g. `["https://portal.example.com"]`, or `["*"]` for any. Empty sends no CORS headers at all. Read-only either way (`GET`, `HEAD`, `OPTIONS`); NuGet clients are not affected. `*` lets any page a user visits read the feed, so see the [security policy](https://github.com/thoscut/yanuget/blob/main/SECURITY.md#running-yanuget-safely) first. |
 | `data_dir` | `YANUGET_DATA_DIR` | path | `./data` | Root for all data. |
@@ -310,11 +310,11 @@ it.
 | TOML key | Env var | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `retention.enabled` | `YANUGET_RETENTION_ENABLED` | bool | `false` | Master switch. |
-| `retention.prune_on_push` | `YANUGET_RETENTION_PRUNE_ON_PUSH` | bool | `false` | Prune a package right after each push. |
-| `retention.interval_hours` | `YANUGET_RETENTION_INTERVAL_HOURS` | int | `24` | Background sweep interval; `0` disables the sweep. The first sweep runs 15 minutes after startup, or one interval later if that is shorter. |
-| `retention.keep_latest_stable` | `YANUGET_RETENTION_KEEP_LATEST_STABLE` | int | *(unset)* | Keep newest N stable versions per id. |
-| `retention.keep_latest_prerelease` | `YANUGET_RETENTION_KEEP_LATEST_PRERELEASE` | int | *(unset)* | Keep newest N pre-release versions per id. |
-| `retention.max_age_days` | `YANUGET_RETENTION_MAX_AGE_DAYS` | int | *(unset)* | Prune versions added to the feed more than N days ago. |
+| `retention.prune_on_push` | `YANUGET_RETENTION_PRUNE_ON_PUSH` | bool | `false` | Prune a package right after each push. This does not wait for the sweep: with `interval_hours = 0` it still deletes, so set it to `false` while previewing the rules. |
+| `retention.interval_hours` | `YANUGET_RETENTION_INTERVAL_HOURS` | int | `24` | Background sweep interval; `0` disables the sweep. The first sweep runs 15 minutes after startup. |
+| `retention.keep_latest_stable` | `YANUGET_RETENTION_KEEP_LATEST_STABLE` | int | *(unset)* | Keep newest N stable versions per id. Unset means no limit; `0` is not off, it keeps none (`config check` warns). |
+| `retention.keep_latest_prerelease` | `YANUGET_RETENTION_KEEP_LATEST_PRERELEASE` | int | *(unset)* | Keep newest N pre-release versions per id. Unset means no limit; `0` is not off, it keeps none (`config check` warns). |
+| `retention.max_age_days` | `YANUGET_RETENTION_MAX_AGE_DAYS` | int | *(unset)* | Prune versions added to the feed more than N days ago. Unset means any age is kept; `0` is refused, since it would delete everything. |
 | `retention.exclude_id_prefixes` | `YANUGET_RETENTION_EXCLUDE_ID_PREFIXES` | string[] (env: comma-separated) | `[]` | Package-id prefixes retention never prunes. |
 
 With no limit set, the sweep does nothing even when `enabled`.
@@ -336,7 +336,8 @@ is running is honoured.
 `/admin/retention` shows these rules, what the last cleanup did, and exactly
 what the next one would delete and why, with a button that deletes that list
 and nothing else (it is refused if the feed changed in the meantime). To clean
-up only from that page, set `enabled = true` and `interval_hours = 0`.
+up only from that page, set `enabled = true`, `interval_hours = 0` and
+`prune_on_push = false`.
 
 ## Attached files
 
@@ -475,7 +476,7 @@ affected.
 | `feeds[].reserved_id_prefixes` | string[] | `[]` | Id prefixes (e.g. `"Contoso."`) only this feed may bring in; every other feed refuses them. See below. |
 | `feeds[].files.allowed_extensions` | string[] | *(global `files.allowed_extensions`)* | File types attached files may have in this feed, over HTTP and through the inbox. Replaces the global list rather than adding to it. See [Attached files](#attached-files). |
 | `feeds[].mirror.enabled` | bool | `false` | Read-through cache of an upstream V3 feed. |
-| `feeds[].mirror.upstream` | string | `https://api.nuget.org/v3/index.json` | Upstream service index. |
+| `feeds[].mirror.upstream` | string | `https://api.nuget.org/v3/index.json` | Upstream service index, an `http://` or `https://` URL. |
 | `feeds[].mirror.timeout_secs` | int | `30` | Connect timeout, the longest the upstream may go silent, and the deadline for one metadata request. |
 | `feeds[].mirror.download_timeout_secs` | int | `3600` | Deadline for one whole `.nupkg` download; `0` removes it. |
 | `feeds[].mirror.refresh_secs` | int | `600` | How long a package's upstream version list is trusted before a read lists it again — and how long an id the upstream lacks is not asked for again. |
@@ -486,7 +487,7 @@ affected.
 | `feeds[].mirror.max_versions_per_package` | int | `50` | Newest-first cap on how many versions one read-through miss fetches. |
 | `feeds[].mirror.max_package_size_bytes` | int | *(server-wide cap, else 2 GiB)* | Cap on a single mirrored `.nupkg`. |
 | `feeds[].mirror.allow_private_upstream` | bool | `false` | Permit an upstream on a private/loopback address. |
-| `feeds[].mirror.proxy` | string | *(none)* | Outbound proxy for upstream requests. Unset, the mirror connects directly and ignores `HTTP(S)_PROXY`. Each host is still resolved locally and refused when private, unless `allow_private_upstream` is set. |
+| `feeds[].mirror.proxy` | string | *(none)* | Outbound proxy for upstream requests, an `http://` or `https://` URL. Unset, the mirror connects directly and ignores `HTTP(S)_PROXY`. Each host is still resolved locally and refused when private, unless `allow_private_upstream` is set. |
 | `feeds[].mirror.ca_cert_path` | path | *(none)* | PEM file of extra CA certificates to trust for the upstream, on top of the system store and the bundled Mozilla roots. |
 | `feeds[].mirror.probe_interval_secs` | int | `300` | Ask the upstream for its service index at startup and then every N seconds, so an outage is logged (and shown in [`/health/status`](#monitoring)) before a client needs the upstream. `0` turns the probe off. |
 | `feeds[].license_policy.enabled` | bool | `false` | Evaluate the offline license policy. |

@@ -62,6 +62,7 @@ pub fn check_loaded(config: &Config, report: &mut Report) {
             return;
         }
     };
+    report.warnings.extend(startup_warnings(config, &feeds));
     for feed in &feeds {
         check_feed(feed, report);
         if config.files.enabled {
@@ -189,33 +190,175 @@ fn check_file_types(feed: &ResolvedFeed, report: &mut Report) {
     }
 }
 
-/// The roles of `feed`'s keys that are shorter than [`MIN_KEY_CHARS`]: what
-/// `config check` and the server's startup both warn about, from one list so
-/// that neither forgets a role the other checks.
-pub fn short_key_roles(feed: &ResolvedFeed) -> Vec<&'static str> {
-    let short = |k: &str| k.chars().count() < MIN_KEY_CHARS;
-    [
-        ("push", feed.api_keys.iter().any(|k| short(k))),
-        ("read", feed.read_api_key.as_deref().is_some_and(short)),
-        (
-            "preview",
-            feed.preview_api_key.as_deref().is_some_and(short),
-        ),
-        ("admin", feed.admin_api_key.as_deref().is_some_and(short)),
-    ]
-    .into_iter()
-    .filter_map(|(role, is_short)| is_short.then_some(role))
-    .collect()
+/// The warnings about keys and retention limits that both `config check` and
+/// the server's startup give, from one list so that neither forgets one the
+/// other has.
+pub fn startup_warnings(config: &Config, feeds: &[ResolvedFeed]) -> Vec<String> {
+    let mut warnings = short_key_warnings(config, feeds);
+    for feed in feeds {
+        warnings.extend(shared_key_warnings(feed));
+        warnings.extend(retention_warnings(feed));
+    }
+    warnings
 }
 
-/// `role` with its indefinite article: "a push", "an admin".
-pub fn with_article(role: &str) -> String {
-    let article = if role.starts_with(['a', 'e', 'i', 'o', 'u']) {
-        "an"
-    } else {
-        "a"
+/// Where a feed's push and admin keys come from: its own settings, or the
+/// global ones it falls back to.
+struct KeyOrigin {
+    push_global: bool,
+    admin_global: bool,
+}
+
+fn key_origin(config: &Config, feed: &ResolvedFeed) -> KeyOrigin {
+    let blank = |k: &Option<String>| k.as_deref().is_none_or(|k| k.trim().is_empty());
+    match config.feeds.iter().find(|f| f.name == feed.name) {
+        Some(own) => KeyOrigin {
+            push_global: blank(&own.api_key) && own.api_keys.iter().all(|k| k.trim().is_empty()),
+            admin_global: own.admin_api_key.is_none(),
+        },
+        // The implicit feed has nothing but the global settings.
+        None => KeyOrigin {
+            push_global: true,
+            admin_global: true,
+        },
+    }
+}
+
+/// Keys shorter than [`MIN_KEY_CHARS`], named by role but never shown. A
+/// global key several feeds fall back to is reported once, under its own
+/// setting: "feed dev: an admin key" sent people looking for an
+/// `admin_api_key` under `[[feeds]]` that was never there.
+fn short_key_warnings(config: &Config, feeds: &[ResolvedFeed]) -> Vec<String> {
+    let short = |k: &str| k.chars().count() < MIN_KEY_CHARS;
+    let mut warnings = Vec::new();
+    let (mut global_push, mut global_admin) = (Vec::new(), Vec::new());
+    for feed in feeds {
+        let origin = key_origin(config, feed);
+        let push_short = feed.api_keys.iter().any(|k| short(k));
+        let admin_short = feed.admin_api_key.as_deref().is_some_and(short);
+        let mut own = Vec::new();
+        if push_short {
+            if origin.push_global {
+                global_push.push(feed.name.as_str());
+            } else {
+                own.push("a push key");
+            }
+        }
+        if feed.read_api_key.as_deref().is_some_and(short) {
+            own.push("the read key");
+        }
+        if feed.preview_api_key.as_deref().is_some_and(short) {
+            own.push("the preview key");
+        }
+        if admin_short {
+            if origin.admin_global {
+                global_admin.push(feed.name.as_str());
+            } else {
+                own.push("the admin key");
+            }
+        }
+        for role in own {
+            warnings.push(format!(
+                "feed {}: {role} is shorter than {MIN_KEY_CHARS} characters; use a long random one",
+                feed.name
+            ));
+        }
+    }
+    let push_setting = match (config.api_key.is_some(), config.api_keys.is_empty()) {
+        (true, true) => "api_key",
+        (false, _) => "api_keys",
+        (true, false) => "api_key/api_keys",
     };
-    format!("{article} {role}")
+    // Without `[[feeds]]` there is only the one feed, and nothing to list.
+    let used_by = |names: &[&str]| {
+        if config.feeds.is_empty() {
+            String::new()
+        } else {
+            format!(" (global, used by feeds {})", names.join(", "))
+        }
+    };
+    if !global_push.is_empty() {
+        warnings.insert(
+            0,
+            format!(
+                "a push key in {push_setting}{} is shorter than {MIN_KEY_CHARS} characters; \
+                 use a long random one",
+                used_by(&global_push)
+            ),
+        );
+    }
+    if !global_admin.is_empty() {
+        warnings.insert(
+            usize::from(!global_push.is_empty()),
+            format!(
+                "admin_api_key{} is shorter than {MIN_KEY_CHARS} characters; use a long random one",
+                used_by(&global_admin)
+            ),
+        );
+    }
+    warnings
+}
+
+/// One key in two roles: whoever holds it for the lesser role has the
+/// greater one too. Named by role, never shown.
+fn shared_key_warnings(feed: &ResolvedFeed) -> Vec<String> {
+    let name = &feed.name;
+    let mut warnings = Vec::new();
+    let read = feed.read_api_key.as_deref();
+    if let Some(admin) = feed.admin_api_key.as_deref() {
+        if feed.api_keys.iter().any(|k| k == admin) {
+            let consequence = if feed.requires_approval {
+                "whoever can push can approve their own versions, and requires_approval \
+                 checks nothing"
+            } else {
+                "whoever can push also has the admin area (delete for good, approve, promote)"
+            };
+            warnings.push(format!(
+                "feed {name}: the admin key is also a push key, so {consequence}; give the \
+                 admin key its own value"
+            ));
+        }
+        if read == Some(admin) {
+            warnings.push(format!(
+                "feed {name}: the admin key is also the read key, so everyone who can download \
+                 has the admin area; give the admin key its own value"
+            ));
+        }
+    }
+    if let Some(read) = read {
+        if feed.api_keys.iter().any(|k| k == read) {
+            warnings.push(format!(
+                "feed {name}: the read key is also a push key, so everyone who can download \
+                 can push; give the read key its own value"
+            ));
+        }
+    }
+    warnings
+}
+
+/// A `keep_latest_*` of `0` is legal, and keeps none of that kind: everywhere
+/// else in the configuration `0` means "off", so it is easily meant that way.
+/// (`max_age_days = 0` is refused outright when the feeds are resolved.)
+fn retention_warnings(feed: &ResolvedFeed) -> Vec<String> {
+    let r = &feed.retention;
+    [
+        ("keep_latest_stable", r.keep_latest_stable, "stable"),
+        (
+            "keep_latest_prerelease",
+            r.keep_latest_prerelease,
+            "pre-release",
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, keep, _)| *keep == Some(0))
+    .map(|(key, _, kind)| {
+        format!(
+            "feed {}: retention.{key} = 0 keeps no {kind} versions at all (0 is not \
+             \"no limit\"; leave it unset for that)",
+            feed.name
+        )
+    })
+    .collect()
 }
 
 fn check_feed(feed: &ResolvedFeed, report: &mut Report) {
@@ -252,12 +395,6 @@ fn check_feed(feed: &ResolvedFeed, report: &mut Report) {
     if feed.admin_api_key.is_none() {
         report.notes.push(format!(
             "feed {name}: no admin key, so it has no /admin area"
-        ));
-    }
-    for role in short_key_roles(feed) {
-        report.warnings.push(format!(
-            "feed {name}: {} key is shorter than {MIN_KEY_CHARS} characters",
-            with_article(role)
         ));
     }
     if feed.mirror.enabled {
@@ -431,11 +568,140 @@ mod tests {
         };
         let report = checked(config);
         assert!(report.is_ok(), "{report:?}");
-        assert!(report
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w
+                    .starts_with("a push key in api_key (global, used by feeds stage) is shorter")),
+            "{report:?}"
+        );
+        assert!(!report.warnings.iter().any(|w| w.contains("production")));
+    }
+
+    #[test]
+    fn a_global_key_is_reported_once_under_its_own_setting() {
+        let feed = |name: &str| FeedConfig {
+            name: name.into(),
+            ..Default::default()
+        };
+        let config = Config {
+            tls_enabled: false,
+            api_key: Some("short-push".into()),
+            admin_api_key: Some("short-admin".into()),
+            feeds: vec![
+                feed("dev"),
+                feed("stable"),
+                FeedConfig {
+                    admin_api_key: Some("own-short".into()),
+                    ..feed("prod")
+                },
+            ],
+            ..Config::default()
+        };
+        let report = checked(config);
+        let short: Vec<&String> = report
             .warnings
             .iter()
-            .any(|w| w.contains("feed stage: a push key is shorter")));
-        assert!(!report.warnings.iter().any(|w| w.contains("production")));
+            .filter(|w| w.contains("shorter than"))
+            .collect();
+        assert_eq!(short.len(), 3, "{short:?}");
+        assert!(short[0].starts_with(
+            "a push key in api_key (global, used by feeds dev, stable, prod) is shorter"
+        ));
+        assert!(
+            short[1].starts_with("admin_api_key (global, used by feeds dev, stable) is shorter")
+        );
+        assert!(short[2].starts_with("feed prod: the admin key is shorter"));
+        // No key is ever shown.
+        assert!(!report.warnings.iter().any(|w| w.contains("short-")));
+
+        // Without `[[feeds]]` there is nothing to list.
+        let single = checked(Config {
+            tls_enabled: false,
+            admin_api_key: Some("short-admin".into()),
+            ..Config::default()
+        });
+        assert!(single
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("admin_api_key is shorter")));
+    }
+
+    #[test]
+    fn one_key_in_two_roles_is_warned_about() {
+        let key = "k".repeat(40);
+        let gated = FeedConfig {
+            name: "stable".into(),
+            requires_approval: true,
+            api_key: Some(key.clone()),
+            admin_api_key: Some(key.clone()),
+            read_api_key: Some(key.clone()),
+            ..Default::default()
+        };
+        let separate = FeedConfig {
+            name: "dev".into(),
+            api_key: Some("p".repeat(40)),
+            admin_api_key: Some("a".repeat(40)),
+            read_api_key: Some("r".repeat(40)),
+            ..Default::default()
+        };
+        let report = checked(Config {
+            tls_enabled: false,
+            feeds: vec![gated, separate],
+            ..Config::default()
+        });
+        assert!(report.is_ok(), "{report:?}");
+        let about = |text: &str| {
+            report
+                .warnings
+                .iter()
+                .any(|w| w.starts_with("feed stable: ") && w.contains(text))
+        };
+        assert!(about("admin key is also a push key"), "{report:?}");
+        assert!(about("requires_approval checks nothing"), "{report:?}");
+        assert!(about("admin key is also the read key"), "{report:?}");
+        assert!(about("read key is also a push key"), "{report:?}");
+        assert!(!report.warnings.iter().any(|w| w.contains("feed dev")));
+        assert!(!report.warnings.iter().any(|w| w.contains(&key)));
+    }
+
+    #[test]
+    fn a_retention_limit_of_zero_is_warned_about_or_refused() {
+        let retention = |keep: Option<usize>, age: Option<u64>| crate::config::RetentionConfig {
+            enabled: true,
+            keep_latest_prerelease: keep,
+            max_age_days: age,
+            ..Default::default()
+        };
+        let report = checked(Config {
+            tls_enabled: false,
+            retention: retention(Some(0), None),
+            ..Config::default()
+        });
+        assert!(report.is_ok(), "{report:?}");
+        assert!(
+            report.warnings.iter().any(|w| w
+                .contains("retention.keep_latest_prerelease = 0 keeps no pre-release versions")),
+            "{report:?}"
+        );
+        assert!(!report
+            .warnings
+            .iter()
+            .any(|w| w.contains("keep_latest_stable")));
+
+        let report = checked(Config {
+            tls_enabled: false,
+            retention: retention(None, Some(0)),
+            ..Config::default()
+        });
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("retention.max_age_days = 0")),
+            "{report:?}"
+        );
     }
 
     #[test]

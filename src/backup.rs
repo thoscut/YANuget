@@ -124,6 +124,146 @@ pub struct RestoreSummary {
     pub removed: u64,
 }
 
+/// What replacing the live data with a backup would undo: found before
+/// `restore --force` changes anything, so the operator reads what goes
+/// instead of a count of removed files afterwards.
+#[derive(Debug, Clone)]
+pub struct RestorePlan {
+    /// Where the data that would be replaced is (see [`target`]).
+    pub existing: Vec<String>,
+    /// Feed memberships the live database holds.
+    pub live_versions: u64,
+    /// The ones the backup does not have, which the restore takes away.
+    pub lost: Vec<LostVersion>,
+}
+
+/// A version in one feed that the live data has and the backup does not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostVersion {
+    pub feed: String,
+    pub id: String,
+    pub version: String,
+}
+
+impl std::fmt::Display for LostVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} ({})", self.id, self.version, self.feed)
+    }
+}
+
+/// Compare the live data `config` describes with the backup in `src`.
+/// `None` when there is no live data, so restoring replaces nothing.
+pub async fn plan_restore(config: &Config, src: &Path) -> anyhow::Result<Option<RestorePlan>> {
+    read_manifest(src)?;
+    let backup_db = src.join(DATABASE);
+    if !backup_db.is_file() {
+        bail!("{} is missing from the backup", backup_db.display());
+    }
+    let existing = existing_data(config)?;
+    if existing.is_empty() {
+        return Ok(None);
+    }
+    let live_db = PathBuf::from(config.database_path());
+    let live = if live_db.is_file() {
+        memberships(&live_db, false).await?
+    } else {
+        Vec::new()
+    };
+    let backed_up: HashSet<(String, String, String)> = memberships(&backup_db, true)
+        .await?
+        .into_iter()
+        .map(|m| (m.feed, m.lower_id, m.normalized_version))
+        .collect();
+    let live_versions = live.len() as u64;
+    let lost = live
+        .into_iter()
+        .filter(|m| {
+            !backed_up.contains(&(
+                m.feed.clone(),
+                m.lower_id.clone(),
+                m.normalized_version.clone(),
+            ))
+        })
+        .map(|m| LostVersion {
+            feed: m.feed,
+            id: m.id,
+            version: m.version,
+        })
+        .collect();
+    Ok(Some(RestorePlan {
+        existing,
+        live_versions,
+        lost,
+    }))
+}
+
+struct Membership {
+    feed: String,
+    lower_id: String,
+    normalized_version: String,
+    id: String,
+    version: String,
+}
+
+/// Every version in every feed of the database at `path`. The live database
+/// is opened as the server opens it, so a write-ahead log an unclean stop
+/// left is read too (a read-only connection cannot do that without its
+/// shared-memory file); the backup's has none, and may be on a read-only
+/// mount.
+async fn memberships(path: &Path, read_only: bool) -> anyhow::Result<Vec<Membership>> {
+    let mut conn = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(false)
+        .read_only(read_only)
+        .connect()
+        .await
+        .with_context(|| format!("opening {}", path.display()))?;
+    let rows = sqlx::query(
+        "SELECT f.feed, f.lower_id, f.normalized_version, p.id, p.original_version \
+         FROM feed_packages f JOIN packages p \
+           ON p.lower_id = f.lower_id AND p.normalized_version = f.normalized_version \
+         ORDER BY f.feed, f.lower_id",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .with_context(|| format!("reading the versions in {}", path.display()))?;
+    let mut versions: Vec<Membership> = rows
+        .iter()
+        .map(|r| Membership {
+            feed: r.get(0),
+            lower_id: r.get(1),
+            normalized_version: r.get(2),
+            id: r.get(3),
+            version: r.get(4),
+        })
+        .collect();
+    // In version order, which the text of a version is not ("1.10" < "1.2").
+    versions.sort_by_cached_key(|m| {
+        (
+            m.feed.clone(),
+            m.lower_id.clone(),
+            crate::version::NuGetVersion::parse_stored(&m.normalized_version).ok(),
+            m.normalized_version.clone(),
+        )
+    });
+    Ok(versions)
+}
+
+/// The live data a restore would replace: the database and a package store
+/// with anything in it.
+fn existing_data(config: &Config) -> anyhow::Result<Vec<String>> {
+    let mut existing = Vec::new();
+    let live_db = PathBuf::from(config.database_path());
+    if live_db.exists() {
+        existing.push(live_db.display().to_string());
+    }
+    let storage = config.storage_path();
+    if has_content(&storage, &SCRATCH_DIRS)? {
+        existing.push(storage.display().to_string());
+    }
+    Ok(existing)
+}
+
 /// Back up the server `config` describes into `dest`, while it runs.
 pub async fn backup(
     config: &Config,
@@ -310,13 +450,7 @@ pub async fn restore(
     let live_db = PathBuf::from(config.database_path());
     let storage = config.storage_path();
     if !force {
-        let mut existing = Vec::new();
-        if live_db.exists() {
-            existing.push(live_db.display().to_string());
-        }
-        if has_content(&storage, &SCRATCH_DIRS)? {
-            existing.push(storage.display().to_string());
-        }
+        let existing = existing_data(config)?;
         if !existing.is_empty() {
             bail!(
                 "the target already holds data ({}); pass --force to replace it with the backup",

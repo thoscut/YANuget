@@ -59,8 +59,16 @@ Once the port is bound, the server prints where it can be reached:
     Data           ./data
 ```
 
-followed by a warning if any feed accepts pushes without an API key. Logging
-goes to standard output and is controlled with `RUST_LOG`
+With `[[feeds]]` each feed has a service index line of its own, under its name
+(`/dev/v3/index.json`); there is none at the root. With `base_url` set, the
+URLs start with it. A warning follows if any feed accepts pushes without an
+API key, naming the feeds when there are several.
+
+A build that is not of a release tag shows the commit it was built from after
+the version, here and in `yanuget --version` (`0.10.0+48e5910`), so a bug
+report says which build it is about.
+
+Logging goes to standard output and is controlled with `RUST_LOG`
 ([Logging](configuration.md#logging)).
 
 On first start against an existing database, the schema is migrated to the

@@ -90,6 +90,23 @@ pub fn build_app(states: Vec<AppState>) -> Router {
                 async move { Html(html) }
             }),
         );
+        // The root is not a feed here, but it is where a client pointed at
+        // the bare server URL looks first. A bare 404 there reads as "the
+        // server is broken"; this one says where the feeds are.
+        let hint = no_root_feed_hint(&index);
+        let not_here = move || {
+            let hint = hint.clone();
+            async move {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    axum::Json(serde_json::json!({ "error": hint })),
+                )
+            }
+        };
+        top = top
+            .route("/v3/index.json", get(not_here.clone()))
+            .route("/api/v2/package", put(not_here.clone()))
+            .route("/api/v2/package/", put(not_here));
         for s in states {
             let prefix = s.feed.prefix.clone();
             // Nested under `/{name}`: a feed's own routes (including its `/`
@@ -100,6 +117,27 @@ pub fn build_app(states: Vec<AppState>) -> Router {
     }
 
     apply_global_layers(top, layers)
+}
+
+/// What the root answers for a feed URL when every feed has its own prefix.
+///
+/// Only the feeds the public index lists are named, so a read-gated feed is
+/// not given away here either.
+fn no_root_feed_hint(public: &[(String, String)]) -> String {
+    let urls: Vec<String> = public
+        .iter()
+        .map(|(_, prefix)| format!("{prefix}/v3/index.json"))
+        .collect();
+    match urls.as_slice() {
+        [] => "this server has no root feed; each feed has its own service index at \
+               /<feed>/v3/index.json"
+            .to_string(),
+        [one] => format!("this server has no root feed; use {one}"),
+        [rest @ .., last] => format!(
+            "this server has no root feed; use {} or {last}",
+            rest.join(", ")
+        ),
+    }
 }
 
 /// Build a single feed's complete application (with global middleware). Used by

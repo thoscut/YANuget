@@ -698,7 +698,7 @@ async fn a_running_server_holds_the_data_lock() {
         &path,
         &["old", "other"],
         free,
-        &["restore", &source, "--force"],
+        &["restore", &source, "--force", "--yes"],
     )
     .await;
     assert!(!restore.status.success());
@@ -790,8 +790,32 @@ async fn restore_stops_while_the_data_lock_is_held() {
     );
     untouched.stop().await;
 
-    // With the lock free, the same command goes through.
-    let restored = yanuget(&path, &["kept"], free, &args).await;
+    // With the lock free, it names what the backup does not have, and
+    // without a terminal to ask on it goes no further than that.
+    let asked = yanuget(&path, &["kept"], free, &args).await;
+    assert!(!asked.status.success(), "{}", text(&asked));
+    let said = text(&asked);
+    assert!(
+        said.contains("It holds 2 package versions; 1 is not in the backup and will be lost:"),
+        "{said}"
+    );
+    assert!(said.contains("  Backed.Up 2.0.0 (kept)\n"), "{said}");
+    assert!(said.contains("--yes"), "{said}");
+    assert!(!said.contains("1.0.0 (kept)"), "{said}");
+    let still = spawn_feeds(|c| {
+        c.data_dir = path.clone();
+        c.feeds = vec![feed("kept")];
+    })
+    .await;
+    assert_eq!(
+        offered(&still, "/kept", "backed.up").await,
+        ["1.0.0", "2.0.0"]
+    );
+    still.stop().await;
+
+    // With --yes, the same command goes through.
+    let confirmed = ["restore", source.as_str(), "--force", "--yes"];
+    let restored = yanuget(&path, &["kept"], free, &confirmed).await;
     assert!(restored.status.success(), "{}", text(&restored));
     let after = spawn_feeds(|c| {
         c.data_dir = path.clone();

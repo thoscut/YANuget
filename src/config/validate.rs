@@ -37,6 +37,9 @@ impl Config {
             ));
         }
         self.check_blank_keys()?;
+        if let Some(base) = &self.base_url {
+            check_base_url(base)?;
+        }
         if self.files.max_upload_space_percent > 100 {
             return Err(Error::Config(
                 "files.max_upload_space_percent is a share of the free space: 1 to 100 \
@@ -91,6 +94,63 @@ impl Config {
     }
 }
 
+/// `base_url` is pasted in front of every URL handed to a client, so it has
+/// to be an absolute `http(s)` URL that a path can follow: no query, no
+/// fragment, no credentials. `nuget.example.com` used to be taken as it was
+/// and advertised `nuget.example.com/v3/package/`, a relative URL no client
+/// resolves.
+fn check_base_url(base: &str) -> Result<()> {
+    let url = http_url("base_url", base, || format!("{base:?}"))?;
+    let extra = if url.query().is_some() {
+        Some("a query")
+    } else if url.fragment().is_some() {
+        Some("a fragment")
+    } else if !url.username().is_empty() || url.password().is_some() {
+        Some("credentials")
+    } else {
+        None
+    };
+    match extra {
+        Some(what) => Err(Error::Config(format!(
+            "base_url {} has {what}, and every URL clients are given is built by appending a \
+             path to it; use only scheme, host, port and path",
+            crate::mirror::redact_url(base)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// `value` parsed as an absolute `http` or `https` URL, or a configuration
+/// error naming `key`. `shown` renders the value for the message, so a
+/// setting that may carry credentials is not printed whole.
+pub(super) fn http_url(key: &str, value: &str, shown: impl Fn() -> String) -> Result<reqwest::Url> {
+    let value = value.trim();
+    // `host:8080` parses, with `host` as its scheme; it is still a URL without
+    // one as far as anyone writing it is concerned.
+    let parsed = value
+        .contains("://")
+        .then(|| reqwest::Url::parse(value).ok())
+        .flatten();
+    let Some(url) = parsed else {
+        return Err(Error::Config(format!(
+            "{key} {} is not an absolute URL; write it with its scheme, such as \
+             https://nuget.example.com",
+            shown()
+        )));
+    };
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(Error::Config(format!(
+            "{key} {} uses {}://; only http:// and https:// are supported",
+            shown(),
+            url.scheme()
+        )));
+    }
+    if url.host_str().is_none_or(str::is_empty) {
+        return Err(Error::Config(format!("{key} {} names no host", shown())));
+    }
+    Ok(url)
+}
+
 /// A feed's `reserved_id_prefixes`, checked: made of package-id characters
 /// and starting with a letter, digit or `_`, so each can match real ids.
 pub(super) fn reserved_prefixes(feed: &FeedConfig) -> Result<Vec<String>> {
@@ -102,10 +162,20 @@ pub(super) fn reserved_prefixes(feed: &FeedConfig) -> Result<Vec<String>> {
 }
 
 /// A feed's retention with its `exclude_id_prefixes` checked and trimmed.
+///
+/// `max_age_days = 0` is refused: it makes every version too old the moment
+/// it arrives, which no one wants, while `0` means "off" for nearly every
+/// other number in the configuration.
 pub(super) fn checked_retention(
     retention: &RetentionConfig,
     feed: &str,
 ) -> Result<RetentionConfig> {
+    if retention.max_age_days == Some(0) {
+        return Err(Error::Config(format!(
+            "feed {feed:?}: retention.max_age_days = 0 would delete every version that is not \
+             pinned at the next cleanup; leave it unset to keep versions of any age"
+        )));
+    }
     Ok(RetentionConfig {
         exclude_id_prefixes: id_prefixes(
             &retention.exclude_id_prefixes,

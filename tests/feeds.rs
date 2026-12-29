@@ -73,6 +73,44 @@ async fn feeds_are_isolated_and_prefixed() {
     assert!(gallery.status().is_success());
 }
 
+/// With `[[feeds]]` the root is no feed, but it is where a client pointed at
+/// the bare server URL looks. Its 404 names the feeds' service indexes, and
+/// leaves a read-gated feed out, as the root page does.
+#[tokio::test]
+async fn the_root_names_the_feeds_instead_of_a_bare_404() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        let mut private = feed("private");
+        private.read_api_key = Some("read-key".into());
+        c.feeds = vec![feed("dev"), feed("stable"), private];
+    })
+    .await;
+
+    let index = server
+        .client
+        .get(server.url("/v3/index.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(index.status(), reqwest::StatusCode::NOT_FOUND);
+    let body = index.text().await.unwrap();
+    assert!(
+        body.contains("use /dev/v3/index.json or /stable/v3/index.json"),
+        "{body}"
+    );
+    assert!(!body.contains("private"), "{body}");
+
+    let push = push_to(
+        &server,
+        "/api/v2/package",
+        API_KEY,
+        build_nupkg("Root.Pkg", "1.0.0", b"x"),
+    )
+    .await;
+    assert_eq!(push.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(push.text().await.unwrap().contains("no root feed"));
+}
+
 #[tokio::test]
 async fn approval_ring_withholds_until_approved() {
     let server = spawn_feeds(|c| {
