@@ -522,14 +522,21 @@ pub fn error_page(
 /// and says how long the refusal lasts. A lockout says that the right key is
 /// refused too: someone who just mistyped the admin password would otherwise
 /// type the right one, see it refused, and doubt the key itself.
+///
+/// Like [`error_page`] it offers a way back (`D2-12`): with no feed chosen,
+/// to the start page.
 pub fn throttled_page(refusal: crate::ratelimit::Refusal, retry_after: u64) -> String {
     use crate::ratelimit::Refusal;
+    let seconds = format!(
+        "{retry_after} second{}",
+        super::format::plural(i64::try_from(retry_after).unwrap_or(i64::MAX))
+    );
     let (heading, detail) = match refusal {
         Refusal::LockedOut => (
             "Too many wrong keys",
             format!(
                 "This address sent too many wrong keys or passwords. For the next \
-                 {retry_after} seconds every key is refused, the right one included. If \
+                 {seconds} every key is refused, the right one included. If \
                  you just mistyped, wait and try again; otherwise look for a client or \
                  script still using an old key."
             ),
@@ -538,13 +545,14 @@ pub fn throttled_page(refusal: crate::ratelimit::Refusal, retry_after: u64) -> S
             "Too many requests",
             format!(
                 "This address sent more requests than the server allows in a short \
-                 time. Try again in {retry_after} seconds."
+                 time. Try again in {seconds}."
             ),
         ),
     };
     let body = format!(
         "<div class=\"empty\"><h1 class=\"title\">{heading}</h1>\
          <p>{detail}</p>\
+         <p><a href=\"/\">Back to the start page</a></p>\
          <p class=\"muted\">HTTP 429</p></div>"
     );
     layout_with_chrome(
@@ -572,6 +580,13 @@ mod tests {
         assert!(page.contains("the right one included"), "{page}");
         let page = throttled_page(Refusal::TooManyRequests, 7);
         assert!(page.contains("Try again in 7 seconds"), "{page}");
+        // `D2-12`: one second is singular, and the page has a way back.
+        let page = throttled_page(Refusal::LockedOut, 1);
+        assert!(page.contains("For the next 1 second every key"), "{page}");
+        assert!(
+            page.contains("<a href=\"/\">Back to the start page</a>"),
+            "{page}"
+        );
     }
 
     use crate::config::Config;

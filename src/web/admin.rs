@@ -126,9 +126,11 @@ pub(super) struct DashboardParams {
 
 impl DashboardParams {
     /// The notice for a package whose last version was just deleted. Shown
-    /// only while the feed indeed no longer holds that version, so a crafted
-    /// link cannot make the page claim a delete that did not happen; the id
-    /// and version are checked before they are echoed.
+    /// only while the feed does not hold that version, so a stale link does
+    /// not claim a delete of a version that is back. It is not proof of a
+    /// delete: a hand-made link naming a version the feed never held shows
+    /// the notice too (`T2-5`). The id and version are checked before they
+    /// are echoed, so the link can choose only which id and version it names.
     async fn deleted(&self, state: &AppState) -> Result<Option<ui::ActionNotice>> {
         if self.done.as_deref() != Some(ui::VersionOp::Delete.as_str()) {
             return Ok(None);
@@ -236,7 +238,9 @@ impl AdminPackageQuery {
     /// The notice after an action on one version, when the query names one
     /// and the version is in the state the action leaves it in: a stale or
     /// hand-made link shows nothing rather than a claim the table
-    /// contradicts.
+    /// contradicts. It says nothing an admin could not read off the table,
+    /// and is no proof the action happened: "deleted" shows for any version
+    /// the table lacks, including one the feed never held (`T2-5`).
     fn action(
         &self,
         id: &str,
@@ -921,8 +925,10 @@ pub(super) async fn admin_relist(
     let v = parse_version(&version)?;
     let before = membership(&state, &id, &v).await?;
     // Set by hand, as the push key's relist does: a mirror then leaves the
-    // listing as it is rather than following its upstream.
-    if !state.db.set_listed(state.feed(), &id, &v, true).await? {
+    // listing as it is rather than following its upstream. A version that
+    // is listed already is left alone, so "nothing changed" holds: marking
+    // it would stop a mirror from following its upstream's listing (`T2-11`).
+    if !before.listed && !state.db.set_listed(state.feed(), &id, &v, true).await? {
         return Err(Error::PackageNotFound);
     }
     Ok(action_done(
@@ -951,13 +957,28 @@ pub(super) async fn admin_approve(
     if !state.db.approve_membership(state.feed(), &id, &v).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(action_done(
-        &state,
-        &id,
+    let mut url = action_report_url(
+        &admin_package_url(&state.feed.prefix, id.as_str()),
+        None,
         ui::VersionOp::Approve,
         &v,
         !before.pending,
-    ))
+    );
+    // `P2-7`: "already approved" in a feed that approves nothing reads as if
+    // someone had; most likely the wrong feed was named. Say so, and which
+    // feed was probably meant when exactly one other requires approval.
+    if !before.pending && !state.feed.requires_approval {
+        url.push_str("&gate=none");
+        let mut gated = state
+            .feeds
+            .iter()
+            .filter(|f| f.requires_approval && f.name != state.feed.name);
+        if let (Some(only), None) = (gated.next(), gated.next()) {
+            url.push_str("&gated=");
+            url.push_str(&only.name);
+        }
+    }
+    Ok(Redirect::to(&url).into_response())
 }
 
 /// Refuse to approve a version whose build is not the one the page showed.

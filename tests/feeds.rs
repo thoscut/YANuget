@@ -384,6 +384,55 @@ async fn a_transfer_keeps_whether_the_listing_was_set_by_hand() {
     }
 }
 
+/// `T2-11`: listing a version that is listed already changes nothing, so
+/// it does not mark the listing as set by hand either (which would stop a
+/// mirror from following its upstream's listing). `P2-7`: approving in a
+/// feed that approves nothing says so, and names the feed that does.
+#[tokio::test]
+async fn a_no_op_relist_or_approve_changes_nothing_and_says_why() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        c.admin_api_key = Some(ADMIN_KEY.into());
+        let mut stable = feed("stable");
+        stable.requires_approval = true;
+        c.feeds = vec![feed("dev"), stable];
+    })
+    .await;
+    push_to(
+        &server,
+        "/dev/api/v2/package",
+        API_KEY,
+        build_nupkg("Same.Pkg", "1.0.0", b"x"),
+    )
+    .await;
+    let relist = admin_action(&server, "/dev/admin/packages/same.pkg/1.0.0/relist").await;
+    assert_eq!(relist.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(
+        relist.headers()["location"],
+        "/dev/admin/packages/same.pkg?done=relist&v=1.0.0&same=1"
+    );
+    let approve = admin_action(&server, "/dev/admin/packages/same.pkg/1.0.0/approve").await;
+    assert_eq!(approve.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(
+        approve.headers()["location"],
+        "/dev/admin/packages/same.pkg?done=approve&v=1.0.0&same=1&gate=none&gated=stable"
+    );
+
+    let db = SqliteDatabase::connect(&server._dir.path().join("yanuget.db").to_string_lossy())
+        .await
+        .unwrap();
+    let m = db
+        .get_membership("dev", "same.pkg", &NuGetVersion::parse("1.0.0").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(m.listed);
+    assert!(
+        !m.listing_set,
+        "a relist that changed nothing marked the listing"
+    );
+}
+
 #[tokio::test]
 async fn admin_can_move_and_copy_versions_into_a_feed_it_administers() {
     let server = spawn_feeds(|c| {
@@ -680,6 +729,18 @@ async fn the_admin_client_promotes_and_approves_across_rings() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("has no admin area"), "{err}");
+
+    // `D2-9`: the server's root, with no feed named, is no feed: the client
+    // says which feeds there are rather than blaming a missing admin key.
+    let err = client("", ADMIN_KEY)
+        .run(Action::Disable, "Cli.Pkg", "1.0.0")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("hosts several feeds (dev, stable); pick one with --feed"),
+        "{err}"
+    );
 
     let disabled = client("/dev", ADMIN_KEY)
         .run(Action::Disable, "Cli.Pkg", "1.0.0")

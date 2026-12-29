@@ -4,7 +4,6 @@
 //! read-gated feeds and the gallery's HTML error pages.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -204,7 +203,7 @@ pub(super) fn apply_global_layers(router: Router, layers: GlobalLayers) -> Route
     router.layer(axum::middleware::from_fn_with_state(
         ForwardFilter {
             trusted: layers.trusted_proxies,
-            warned: Arc::new(AtomicBool::new(false)),
+            warned: Arc::new(ForwardWarnings::default()),
         },
         filter_forwarded_headers,
     ))
@@ -214,8 +213,46 @@ pub(super) fn apply_global_layers(router: Router, layers: GlobalLayers) -> Route
 #[derive(Clone)]
 struct ForwardFilter {
     trusted: Arc<TrustedProxies>,
-    /// Whether the warning about ignored forwarding headers was logged.
-    warned: Arc<AtomicBool>,
+    /// The addresses the warning about ignored forwarding headers was
+    /// logged for.
+    warned: Arc<ForwardWarnings>,
+}
+
+/// Which peers the warning about ignored forwarding headers was logged for:
+/// once per address and hour, for at most [`Self::MAX`] addresses an hour.
+///
+/// Once per process (as it was) let any client that sent `X-Forwarded-For`
+/// after the start use the warning up, and a proxy misconfigured later went
+/// unreported (`T2-7`). The cap keeps a client with many addresses from
+/// filling the log.
+#[derive(Default)]
+struct ForwardWarnings {
+    state: std::sync::Mutex<ForwardWarned>,
+}
+
+#[derive(Default)]
+struct ForwardWarned {
+    /// When the current hour began; `None` before the first warning.
+    since: Option<std::time::Instant>,
+    peers: std::collections::HashSet<std::net::IpAddr>,
+}
+
+impl ForwardWarnings {
+    const MAX: usize = 16;
+    const PERIOD: Duration = Duration::from_secs(3600);
+
+    /// Whether to log the warning for `peer` now, recording that it was.
+    fn should_warn(&self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state
+            .since
+            .is_none_or(|since| now.saturating_duration_since(since) >= Self::PERIOD)
+        {
+            state.since = Some(now);
+            state.peers.clear();
+        }
+        state.peers.len() < Self::MAX && state.peers.insert(peer)
+    }
 }
 
 /// Strip `X-Forwarded-*`/`X-Real-IP`/`Forwarded` unless the connection peer is a
@@ -230,7 +267,8 @@ struct ForwardFilter {
 /// every client behind it shares one rate limit and one failed sign-in budget,
 /// so one CI job with an old key locks everyone out. So the first request from
 /// a known peer whose `X-Forwarded-For`, `-Proto` or `-Host` is dropped logs a
-/// warning, once per process, and every such request is marked
+/// warning, once per address and hour (see [`ForwardWarnings`]), and every
+/// such request is marked
 /// [`proxy::ForwardingIgnored`] for the lockout's log line.
 async fn filter_forwarded_headers(
     State(filter): State<ForwardFilter>,
@@ -252,13 +290,16 @@ async fn filter_forwarded_headers(
         }
         if let Some(peer) = peer.filter(|_| proxied) {
             req.extensions_mut().insert(proxy::ForwardingIgnored);
-            if !filter.warned.swap(true, Ordering::Relaxed) {
+            if filter
+                .warned
+                .should_warn(peer.to_canonical(), std::time::Instant::now())
+            {
                 tracing::warn!(
                     "requests from {} carry X-Forwarded-* headers, but trusted_proxies \
                      does not list that address, so they are ignored: if it is a reverse \
                      proxy, all its clients share one rate limit and sign-in budget, and \
                      URLs are built from its Host. List it in trusted_proxies if it is \
-                     yours. (Logged once.)",
+                     yours. (Logged once an hour for each address.)",
                     peer.to_canonical()
                 );
             }
@@ -528,4 +569,31 @@ pub(super) async fn html_errors(
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     Response::from_parts(parts, axum::body::Body::from(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+    use std::time::Instant;
+
+    /// `T2-7`: the warning about ignored forwarding headers is logged for
+    /// each address, so one client cannot use it up for a proxy that comes
+    /// later; at most `MAX` addresses an hour, and again after the hour.
+    #[test]
+    fn ignored_forwarding_is_warned_about_per_address_and_hour() {
+        let warnings = ForwardWarnings::default();
+        let start = Instant::now();
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        assert!(warnings.should_warn(ip(1), start));
+        assert!(!warnings.should_warn(ip(1), start));
+        assert!(warnings.should_warn(ip(2), start), "a second address");
+        for n in 3..=ForwardWarnings::MAX as u8 {
+            assert!(warnings.should_warn(ip(n), start));
+        }
+        assert!(!warnings.should_warn(ip(100), start), "past the cap");
+        let later = start + ForwardWarnings::PERIOD;
+        assert!(warnings.should_warn(ip(1), later), "an hour later");
+        assert!(warnings.should_warn(ip(100), later));
+    }
 }

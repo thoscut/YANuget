@@ -171,6 +171,53 @@ fn health_routes(states: &[AppState]) -> Router {
     }
 }
 
+/// Every route of a feed's admin area, by method and path, as the router
+/// mounts it (relative to the feed). The router is built from this list, and
+/// the test that every admin route refuses a request without the admin key
+/// (`tests/http_security.rs`, `MNT-02`) walks it, so a new route cannot be
+/// mounted without that test covering it (`T2-4`).
+#[doc(hidden)]
+pub const ADMIN_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/admin"),
+    ("GET", "/admin/packages/{id}"),
+    ("POST", "/admin/packages/{id}"),
+    ("POST", "/admin/packages/{id}/{version}/disable"),
+    ("POST", "/admin/packages/{id}/{version}/enable"),
+    ("POST", "/admin/packages/{id}/{version}/delete"),
+    ("POST", "/admin/packages/{id}/{version}/approve"),
+    ("POST", "/admin/packages/{id}/{version}/promote"),
+    ("POST", "/admin/packages/{id}/{version}/pin"),
+    ("POST", "/admin/packages/{id}/{version}/unpin"),
+    ("POST", "/admin/packages/{id}/{version}/relist"),
+    ("POST", "/admin/packages/{id}/{version}/files/{name}/delete"),
+    ("GET", "/admin/retention"),
+    ("POST", "/admin/retention/run"),
+];
+
+/// The handler of one of [`ADMIN_ROUTES`]. Every state change is an
+/// [`admin_post`], which bounds the form it reads.
+fn admin_route(method: &str, path: &str) -> axum::routing::MethodRouter<AppState> {
+    match (method, path) {
+        ("GET", "/admin") => get(admin_dashboard),
+        ("GET", "/admin/packages/{id}") => get(admin_package),
+        ("POST", "/admin/packages/{id}") => admin_post(admin_bulk),
+        ("POST", "/admin/packages/{id}/{version}/disable") => admin_post(admin_disable),
+        ("POST", "/admin/packages/{id}/{version}/enable") => admin_post(admin_enable),
+        ("POST", "/admin/packages/{id}/{version}/delete") => admin_post(admin_delete),
+        ("POST", "/admin/packages/{id}/{version}/approve") => admin_post(admin_approve),
+        ("POST", "/admin/packages/{id}/{version}/promote") => admin_post(admin_promote),
+        ("POST", "/admin/packages/{id}/{version}/pin") => admin_post(admin_pin),
+        ("POST", "/admin/packages/{id}/{version}/unpin") => admin_post(admin_unpin),
+        ("POST", "/admin/packages/{id}/{version}/relist") => admin_post(admin_relist),
+        ("POST", "/admin/packages/{id}/{version}/files/{name}/delete") => {
+            admin_post(admin_file_delete)
+        }
+        ("GET", "/admin/retention") => get(admin_retention),
+        ("POST", "/admin/retention/run") => admin_post(admin_retention_run),
+        _ => unreachable!("ADMIN_ROUTES lists {method} {path}, which has no handler"),
+    }
+}
+
 /// Build one feed's routes (relative paths, no global middleware), ready to be
 /// nested under the feed's prefix or merged at the root.
 fn feed_routes(state: AppState) -> Router {
@@ -286,47 +333,11 @@ fn feed_routes(state: AppState) -> Router {
     // forget it. State changes additionally check a CSRF token in the
     // handler, since only the handler reads the form body.
     if state.feed.admin.is_enabled() {
-        let admin = Router::new()
-            .route("/admin", get(admin_dashboard))
-            .route(
-                "/admin/packages/{id}",
-                get(admin_package).merge(admin_post(admin_bulk)),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/disable",
-                admin_post(admin_disable),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/enable",
-                admin_post(admin_enable),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/delete",
-                admin_post(admin_delete),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/approve",
-                admin_post(admin_approve),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/promote",
-                admin_post(admin_promote),
-            )
-            .route("/admin/packages/{id}/{version}/pin", admin_post(admin_pin))
-            .route(
-                "/admin/packages/{id}/{version}/relist",
-                admin_post(admin_relist),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/unpin",
-                admin_post(admin_unpin),
-            )
-            .route(
-                "/admin/packages/{id}/{version}/files/{name}/delete",
-                admin_post(admin_file_delete),
-            )
-            .route("/admin/retention", get(admin_retention))
-            .route("/admin/retention/run", admin_post(admin_retention_run))
+        let admin = ADMIN_ROUTES
+            .iter()
+            .fold(Router::new(), |r, &(method, path)| {
+                r.route(path, admin_route(method, path))
+            })
             .route_layer(axum::middleware::from_fn_with_state(
                 state.clone(),
                 admin_gate,

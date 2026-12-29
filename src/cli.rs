@@ -112,10 +112,17 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
             args.feed.clone(),
         ),
     };
-    let key = key_given.or(config_key).context(
-        "no admin key: set YANUGET_ADMIN_KEY, pass --admin-key-file, or configure the feed's \
-         admin_api_key",
-    )?;
+    // Where the key came from, for the message should the server refuse it.
+    let config_origin = || match &feed_name {
+        Some(name) => format!("the admin_api_key of feed {name} in the configuration"),
+        None => "admin_api_key in the configuration".to_string(),
+    };
+    let (key, origin) = key_given
+        .or_else(|| config_key.map(|k| (k, config_origin())))
+        .context(
+            "no admin key: set YANUGET_ADMIN_KEY, pass --admin-key-file, or configure the \
+             feed's admin_api_key",
+        )?;
 
     let (base, certs) = match (&args.url, &config) {
         (Some(url), _) => {
@@ -131,7 +138,7 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         (None, None) => unreachable!("loaded above when no --url is given"),
     };
 
-    let mut client = AdminClient::new(&format!("{base}{prefix}"), &key, certs)?;
+    let mut client = AdminClient::new(&format!("{base}{prefix}"), &key, certs)?.key_from(&origin);
     if let Some(name) = &feed_name {
         client = client.naming_feed(name);
     }
@@ -166,8 +173,9 @@ fn this_machine(config: &Config) -> (String, CertPolicy) {
     }
 }
 
-/// The key from --admin-key-file or YANUGET_ADMIN_KEY, if either is given.
-fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<String>> {
+/// The key from --admin-key-file or YANUGET_ADMIN_KEY, if either is given,
+/// with where it came from.
+fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<(String, String)>> {
     let from_env = std::env::var("YANUGET_ADMIN_KEY").ok();
     match (&args.admin_key_file, from_env) {
         (Some(_), Some(_)) => {
@@ -176,9 +184,12 @@ fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<String>> {
         (Some(path), None) => {
             let raw = std::fs::read_to_string(path)
                 .with_context(|| format!("--admin-key-file {}", path.display()))?;
-            Ok(Some(raw.trim_end_matches(['\r', '\n']).to_string()))
+            Ok(Some((
+                raw.trim_end_matches(['\r', '\n']).to_string(),
+                format!("--admin-key-file {}", path.display()),
+            )))
         }
-        (None, env) => Ok(env),
+        (None, env) => Ok(env.map(|k| (k, "YANUGET_ADMIN_KEY".to_string()))),
     }
 }
 

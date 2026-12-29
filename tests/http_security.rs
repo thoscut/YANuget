@@ -1495,26 +1495,22 @@ fn an_unparseable_environment_value_stops_the_server() {
 // The admin gate covers every admin route (MNT-02)
 // ---------------------------------------------------------------------------
 
-/// Every route under `/admin`, as the router mounts it, with a package that
-/// exists so a handler that forgot the gate would have something to act on.
-const ADMIN_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/admin"),
-    ("GET", "/admin/packages/gated.pkg"),
-    ("POST", "/admin/packages/gated.pkg"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/disable"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/enable"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/delete"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/approve"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/promote"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/pin"),
-    ("POST", "/admin/packages/gated.pkg/1.0.0/unpin"),
-    (
-        "POST",
-        "/admin/packages/gated.pkg/1.0.0/files/base.wim/delete",
-    ),
-    ("GET", "/admin/retention"),
-    ("POST", "/admin/retention/run"),
-];
+/// Every route under `/admin`, from the list the router mounts (`T2-4`),
+/// with a package that exists so a handler that forgot the gate would have
+/// something to act on.
+fn admin_routes() -> Vec<(&'static str, String)> {
+    yanuget::web::ADMIN_ROUTES
+        .iter()
+        .map(|&(method, path)| {
+            let path = path
+                .replace("{id}", "gated.pkg")
+                .replace("{version}", "1.0.0")
+                .replace("{name}", "base.wim");
+            assert!(!path.contains('{'), "a parameter without a value: {path}");
+            (method, path)
+        })
+        .collect()
+}
 
 #[tokio::test]
 async fn every_admin_route_refuses_a_request_without_the_admin_key() {
@@ -1527,7 +1523,10 @@ async fn every_admin_route_refuses_a_request_without_the_admin_key() {
     let csrf = yanuget::auth::AdminAuth::new(Some("admin".into()))
         .csrf_token()
         .unwrap();
-    for (method, path) in ADMIN_ROUTES {
+    let routes = admin_routes();
+    // The list is the router's: the newest routes are in it.
+    assert!(routes.iter().any(|(_, p)| p.ends_with("/1.0.0/relist")));
+    for (method, path) in &routes {
         for credential in [None, Some(API_KEY), Some("wrong-admin-key")] {
             let mut req = match *method {
                 "GET" => server.client.get(server.url(path)),
