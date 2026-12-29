@@ -56,11 +56,41 @@ pub fn config_toml(data: &Path, port: u16, rest: &str) -> String {
 pub struct ServerProcess {
     pub child: tokio::process::Child,
     pub port: u16,
+    /// Every line it has written to stdout (its log) so far.
+    pub log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl ServerProcess {
     pub fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// The log lines so far that contain `needle`.
+    pub fn log_lines(&self, needle: &str) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains(needle))
+            .cloned()
+            .collect()
+    }
+
+    /// Wait until a log line contains `needle`, and return it; panic after
+    /// five seconds without one.
+    pub async fn wait_for_log(&self, needle: &str) -> String {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(line) = self.log_lines(needle).into_iter().next() {
+                return line;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no log line with {needle:?} in:\n{}",
+                self.log.lock().unwrap().join("\n")
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
     }
 
     /// Stop the server the way a service manager or a container runtime
@@ -115,8 +145,10 @@ pub async fn start(mut command: tokio::process::Command) -> ServerProcess {
         .spawn()
         .unwrap();
     let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let listening = async {
         while let Some(line) = lines.next_line().await.unwrap() {
+            log.lock().unwrap().push(line.clone());
             // "YANuget listening on http://127.0.0.1:{port}"
             if let Some((_, addr)) = line.split_once("listening on http://127.0.0.1:") {
                 let digits: String = addr.chars().take_while(char::is_ascii_digit).collect();
@@ -129,8 +161,13 @@ pub async fn start(mut command: tokio::process::Command) -> ServerProcess {
         .await
         .expect("the server never listened");
     // Keep reading, so the server never blocks on a full pipe.
-    tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-    ServerProcess { child, port }
+    let kept = log.clone();
+    tokio::spawn(async move {
+        while let Ok(Some(line)) = lines.next_line().await {
+            kept.lock().unwrap().push(line);
+        }
+    });
+    ServerProcess { child, port, log }
 }
 
 /// Run the server command to its end: its output, or a panic when it is

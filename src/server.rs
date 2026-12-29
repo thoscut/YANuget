@@ -95,6 +95,7 @@ pub async fn serve(
     limits: ServeLimits,
 ) -> Result<()> {
     let addr = config.socket_addr();
+    let accept_errors = AcceptErrors::new(limits.max_connections);
     let make_service = app.into_make_service_with_connect_info::<SocketAddr>();
 
     if config.tls_enabled {
@@ -119,17 +120,241 @@ pub async fn serve(
         // the handshake and the first request bytes after it alike.
         let acceptor = ConnectionLimit::new(RustlsAcceptor::new(tls), limits.max_connections)
             .first_bytes_timeout(limits.header_read_timeout);
-        let mut server = axum_server::bind(addr).handle(handle).acceptor(acceptor);
+        let mut server = axum_server::from_tcp(listen(addr).await?)?
+            .handle(handle)
+            .acceptor(acceptor)
+            .accept_error_handler(accept_errors.handler());
         limit_headers(server.http_builder(), limits);
         server.serve(make_service).await?;
     } else {
         let acceptor = ConnectionLimit::new(DefaultAcceptor, limits.max_connections)
             .first_bytes_timeout(limits.header_read_timeout);
-        let mut server = axum_server::bind(addr).handle(handle).acceptor(acceptor);
+        let mut server = axum_server::from_tcp(listen(addr).await?)?
+            .handle(handle)
+            .acceptor(acceptor)
+            .accept_error_handler(accept_errors.handler());
         limit_headers(server.http_builder(), limits);
         server.serve(make_service).await?;
     }
     Ok(())
+}
+
+/// Bind the listening socket, with an error that says which address failed
+/// and what to change. The bare "Address already in use (os error 98)" named
+/// neither, on what is the likeliest failure of a first start: another
+/// program on the port.
+///
+/// Bound through tokio, as `axum_server::bind` would, so that `SO_REUSEADDR`
+/// lets a restart take the port back while old connections linger.
+async fn listen(addr: SocketAddr) -> Result<std::net::TcpListener> {
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| Error::Other(anyhow::anyhow!(bind_error(addr, &e))))?;
+    Ok(listener.into_std()?)
+}
+
+/// What to say when binding `addr` failed with `error`.
+pub fn bind_error(addr: SocketAddr, error: &io::Error) -> String {
+    let port = addr.port();
+    match error.kind() {
+        io::ErrorKind::AddrInUse => {
+            // macOS 12 and later run the AirPlay Receiver on port 5000, the
+            // default: there, a first start fails out of the box.
+            let airplay = if cfg!(target_os = "macos") && port == 5000 {
+                " On macOS that is often the AirPlay Receiver (System Settings > \
+                 General > AirDrop & Handoff)."
+            } else {
+                ""
+            };
+            format!(
+                "cannot listen on {addr}: the port is already in use by another program, \
+                 or another YANuget.{airplay} Stop it, or choose a free port with `port` in \
+                 the configuration or the YANUGET_PORT environment variable."
+            )
+        }
+        io::ErrorKind::PermissionDenied if port < 1024 => format!(
+            "cannot listen on {addr}: permission denied. Ports below 1024 need root or the \
+             CAP_NET_BIND_SERVICE capability; choose a port from 1024 up with `port` or \
+             YANUGET_PORT, and map it in a reverse proxy or container if need be."
+        ),
+        io::ErrorKind::AddrNotAvailable => format!(
+            "cannot listen on {addr}: no network interface of this machine has that \
+             address. Check `host` in the configuration or YANUGET_HOST; 0.0.0.0 listens on \
+             every interface."
+        ),
+        _ => format!("cannot listen on {addr}: {error}"),
+    }
+}
+
+/// How often a run of failed or refused accepts is summed up in the log.
+const ACCEPT_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The error [`ConnectionLimit`] turns a connection away with, so that the
+/// accept error handler can tell it apart from a failed TLS handshake.
+#[derive(Debug)]
+struct LimitReached;
+
+impl std::fmt::Display for LimitReached {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("connection limit reached")
+    }
+}
+
+impl std::error::Error for LimitReached {}
+
+/// Logging for what goes wrong while accepting connections, without letting
+/// a flood of them flood the log.
+///
+/// A connection over `max_connections` was a warning each, with no address:
+/// one client opening sockets in a loop wrote over a hundred identical lines,
+/// and still did not say who it was. Errors of the listener itself (`EMFILE`)
+/// were not logged at all, since axum-server only hands them to a handler.
+/// Now each kind logs when it starts, with an address where there is one, and
+/// then at most once per [`ACCEPT_LOG_INTERVAL`] as a count. A failed TLS
+/// handshake or a client that hung up mid-way is the client's affair and only
+/// logs at debug level.
+struct AcceptErrors {
+    refused: Arc<Burst>,
+    failed: Arc<Burst>,
+}
+
+impl AcceptErrors {
+    fn new(max_connections: usize) -> Self {
+        Self {
+            refused: Burst::new(
+                ACCEPT_LOG_INTERVAL,
+                move |client, _| {
+                    tracing::warn!(
+                        client = %OrUnknown(client),
+                        "connection limit reached (max_connections = {max_connections}): \
+                         new connections are closed until others end; repeats are summed \
+                         up once a minute"
+                    )
+                },
+                move |count, first| {
+                    tracing::warn!(
+                        first = %OrUnknown(first),
+                        "refused {count} more connections in the last {} s at the \
+                         connection limit (max_connections = {max_connections})",
+                        ACCEPT_LOG_INTERVAL.as_secs()
+                    )
+                },
+            ),
+            failed: Burst::new(
+                ACCEPT_LOG_INTERVAL,
+                |_, error| {
+                    tracing::warn!(
+                        %error,
+                        "accepting a connection failed; retrying. \"Too many open files\" \
+                         means the file descriptor limit (ulimit -n) is below what \
+                         max_connections needs; repeats are summed up once a minute"
+                    )
+                },
+                |count, _| {
+                    tracing::warn!(
+                        "accepting a connection failed {count} more times in the last {} s",
+                        ACCEPT_LOG_INTERVAL.as_secs()
+                    )
+                },
+            ),
+        }
+    }
+
+    fn handler(&self) -> impl Fn(Option<&SocketAddr>, &io::Error) + Send + Sync + 'static {
+        let (refused, failed) = (self.refused.clone(), self.failed.clone());
+        move |client, error| {
+            let limit = error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<LimitReached>());
+            match client {
+                _ if limit => refused.record(client.copied(), error),
+                // The listener itself: nothing is accepted while it lasts.
+                None => failed.record(None, error),
+                Some(client) => {
+                    tracing::debug!(%client, %error, "connection closed before it was served")
+                }
+            }
+        }
+    }
+}
+
+/// An address for the log, or "unknown".
+struct OrUnknown(Option<SocketAddr>);
+
+impl std::fmt::Display for OrUnknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(addr) => write!(f, "{addr}"),
+            None => f.write_str("unknown"),
+        }
+    }
+}
+
+type StartedLog = Box<dyn Fn(Option<SocketAddr>, &io::Error) + Send + Sync>;
+type SummaryLog = Box<dyn Fn(u64, Option<SocketAddr>) + Send + Sync>;
+
+/// A run of like events: the first is logged at once, the rest are counted
+/// and logged as one line per interval, until an interval passes without one.
+struct Burst {
+    state: std::sync::Mutex<BurstState>,
+    interval: Duration,
+    started: StartedLog,
+    summary: SummaryLog,
+}
+
+#[derive(Default)]
+struct BurstState {
+    /// A run is under way: its first event was logged.
+    open: bool,
+    /// Events since the last line.
+    count: u64,
+    /// The address of the first of them, when known.
+    first: Option<SocketAddr>,
+}
+
+impl Burst {
+    fn new(
+        interval: Duration,
+        started: impl Fn(Option<SocketAddr>, &io::Error) + Send + Sync + 'static,
+        summary: impl Fn(u64, Option<SocketAddr>) + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            state: std::sync::Mutex::new(BurstState::default()),
+            interval,
+            started: Box::new(started),
+            summary: Box::new(summary),
+        })
+    }
+
+    fn record(self: &Arc<Self>, client: Option<SocketAddr>, error: &io::Error) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            if state.open {
+                state.count += 1;
+                if state.first.is_none() {
+                    state.first = client;
+                }
+                return;
+            }
+            state.open = true;
+        }
+        (self.started)(client, error);
+        let burst = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(burst.interval).await;
+                let (count, first) = {
+                    let mut state = burst.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if state.count == 0 {
+                        state.open = false;
+                        return;
+                    }
+                    (std::mem::take(&mut state.count), state.first.take())
+                };
+                (burst.summary)(count, first);
+            }
+        });
+    }
 }
 
 fn limit_headers(builder: &mut Builder<TokioExecutor>, limits: ServeLimits) {
@@ -195,11 +420,9 @@ where
             Some(slots) => match slots.clone().try_acquire_owned() {
                 Ok(permit) => Some(permit),
                 Err(_) => {
-                    tracing::warn!("connection limit reached; closing a new connection");
-                    // Dropping `stream` closes it.
-                    return Box::pin(std::future::ready(Err(io::Error::other(
-                        "connection limit reached",
-                    ))));
+                    // Dropping `stream` closes it. The accept error handler
+                    // logs it (see `AcceptErrors`).
+                    return Box::pin(std::future::ready(Err(io::Error::other(LimitReached))));
                 }
             },
         };
@@ -282,5 +505,72 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Limited<S> {
 
     fn is_write_vectored(&self) -> bool {
         self.inner.is_write_vectored()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// `T1-7`: a run of refusals logs its first at once, then one count per
+    /// interval, and a new run once an interval has passed without any.
+    #[tokio::test]
+    async fn a_burst_logs_its_first_event_and_then_counts() {
+        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (started, summed) = (lines.clone(), lines.clone());
+        let burst = Burst::new(
+            Duration::from_millis(500),
+            move |client, _| {
+                started
+                    .lock()
+                    .unwrap()
+                    .push(format!("start {}", OrUnknown(client)))
+            },
+            move |count, first| {
+                summed
+                    .lock()
+                    .unwrap()
+                    .push(format!("{count} more, first {}", OrUnknown(first)))
+            },
+        );
+        let error = io::Error::other(LimitReached);
+        let a: SocketAddr = "192.0.2.1:1000".parse().unwrap();
+        let b: SocketAddr = "192.0.2.2:2000".parse().unwrap();
+        burst.record(Some(a), &error);
+        for _ in 0..50 {
+            burst.record(Some(b), &error);
+        }
+        assert_eq!(*lines.lock().unwrap(), ["start 192.0.2.1:1000"]);
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["start 192.0.2.1:1000", "50 more, first 192.0.2.2:2000"]
+        );
+        // A quiet interval ends the run; the next event starts a new one.
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        burst.record(None, &error);
+        assert_eq!(lines.lock().unwrap().len(), 3);
+        assert_eq!(lines.lock().unwrap()[2], "start unknown");
+    }
+
+    /// `D1-7`: a failed bind says where, and what to change.
+    #[test]
+    fn a_failed_bind_names_the_address_and_the_setting() {
+        let addr: SocketAddr = "0.0.0.0:5000".parse().unwrap();
+        let in_use = bind_error(addr, &io::Error::from(io::ErrorKind::AddrInUse));
+        assert!(
+            in_use.starts_with("cannot listen on 0.0.0.0:5000"),
+            "{in_use}"
+        );
+        assert!(in_use.contains("YANUGET_PORT"), "{in_use}");
+        assert_eq!(
+            in_use.contains("AirPlay"),
+            cfg!(target_os = "macos"),
+            "{in_use}"
+        );
+        let low: SocketAddr = "0.0.0.0:80".parse().unwrap();
+        let denied = bind_error(low, &io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(denied.contains("below 1024"), "{denied}");
     }
 }

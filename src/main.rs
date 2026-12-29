@@ -521,8 +521,7 @@ fn banner(
     use std::fmt::Write as _;
     use std::io::IsTerminal;
 
-    let colour = std::io::stdout().is_terminal();
-    let (bold, dim, warn, off) = if colour {
+    let (bold, dim, warn, off) = if colour(std::io::stdout().is_terminal()) {
         ("\x1b[1m", "\x1b[2m", "\x1b[33m", "\x1b[0m")
     } else {
         ("", "", "", "")
@@ -702,11 +701,21 @@ fn local_addr(config: &Config) -> std::net::SocketAddr {
     SocketAddr::new(ip, config.port)
 }
 
+/// Whether output to a stream colours its text: only when a person is
+/// reading it in a terminal, and `NO_COLOR` (<https://no-color.org>) is not
+/// set. Escape codes in a file, `journalctl` or a log collector are clutter
+/// that also breaks searching the lines.
+fn colour(is_terminal: bool) -> bool {
+    is_terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
 fn init_tracing() {
+    use std::io::IsTerminal;
+
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,yanuget=info,tower_http=info"));
     tracing_subscriber::registry()
-        .with(fmt::layer())
+        .with(fmt::layer().with_ansi(colour(std::io::stdout().is_terminal())))
         .with(filter)
         .init();
 }
@@ -714,10 +723,16 @@ fn init_tracing() {
 /// Quieter logging for the migrate command so warnings don't fight the progress
 /// bars. `RUST_LOG` still overrides this when set.
 fn init_tracing_quiet() {
+    use std::io::IsTerminal;
+
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,yanuget=warn"));
     let _ = tracing_subscriber::registry()
-        .with(fmt::layer().with_writer(std::io::stderr))
+        .with(
+            fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_ansi(colour(std::io::stderr().is_terminal())),
+        )
         .with(filter)
         .try_init();
 }
