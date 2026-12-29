@@ -6,7 +6,6 @@ rust-version = "1.94"
 description = "YANuget — Yet Another NuGet server. A fast, streaming NuGet V3 server written in Rust, reimplementing BaGetter."
 license = "MIT"
 repository = "https://github.com/thoscut/yanuget"
-homepage = "https://github.com/thoscut/yanuget"
 documentation = "https://docs.rs/yanuget"
 readme = "README.md"
 keywords = ["nuget", "server", "package", "registry"]
