@@ -21,6 +21,7 @@
 //! * `format` — counts, sizes, truncation and key/value rows
 
 mod admin;
+mod changelog;
 mod escape;
 #[cfg(test)]
 mod fixtures;

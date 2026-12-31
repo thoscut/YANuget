@@ -326,7 +326,7 @@ fn render_fields(p: &Package) -> String {
     out
 }
 
-fn render_links(p: &Package) -> String {
+pub(super) fn render_links(p: &Package) -> String {
     let mut links = Vec::new();
     let mut add = |url: &str, label: &str| {
         if let Some(safe) = safe_href(url) {
@@ -344,6 +344,9 @@ fn render_links(p: &Package) -> String {
     }
     if let Some(u) = &p.license_url {
         add(u, "License");
+    }
+    if let Some(u) = super::changelog::changelog_url(p.release_notes.as_deref()) {
+        add(u, "Changelog");
     }
     if links.is_empty() {
         String::new()

@@ -594,6 +594,20 @@ pub fn admin_package_page(
                 what = escape_html(&what),
             );
         }
+        // What changed in a version waiting for review, where the package
+        // links to it.
+        if fv.pending || report.is_some() {
+            if let Some(url) = super::changelog::changelog_url(p.release_notes.as_deref())
+                .and_then(super::escape::safe_href)
+            {
+                let _ = write!(
+                    notes,
+                    "<div class=\"meta\"><a href=\"{}\" rel=\"nofollow noopener noreferrer\" \
+                     aria-label=\"Changelog of {dv}\">Changelog</a></div>",
+                    escape_html(url),
+                );
+            }
+        }
         if let Some(planned) = extras
             .retention_plan
             .iter()
