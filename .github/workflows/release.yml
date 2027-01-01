@@ -211,7 +211,7 @@ jobs:
       # crates a downloaded binary was built from. Exact version, like the
       # audit tools in ci.yml; bump it by hand.
       - name: Install cargo-auditable
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-auditable@0.7.7
 
@@ -333,7 +333,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-cyclonedx@0.5.9
 
@@ -551,7 +551,7 @@ jobs:
       # The tag already exists (`guard` checked it out), so this attaches to it
       # and never creates one at some other commit.
       - name: Create release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           tag_name: ${{ needs.guard.outputs.tag }}
           body_path: RELEASE_NOTES.md
