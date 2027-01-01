@@ -114,6 +114,10 @@ database stays as it is, so 0.10.0 runs on it again if you go back.
 
 ### Added
 
+- A *Changelog* link on the package page and, for a version waiting for
+  approval, in its row on the admin page, taken from the release notes when
+  they are or hold a changelog link; `<releaseNotes>` is where Chocolatey
+  packages keep it. (#121)
 - *List again* for unlisted versions (admin area, selection form,
   `yanuget admin relist`); a *Disabled* filter and *disabled*, *pinned* and
   *unlisted* badges; a status notice after each admin action, read out by
