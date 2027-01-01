@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
 
 use crate::proxy::TrustedProxies;
@@ -74,6 +74,37 @@ impl RateLimiter {
         self.check_at(ip, Instant::now())
     }
 
+    /// Record a request from `ip`, saying whether it was within the limit and,
+    /// if so, whether it used up the last of the budget.
+    pub fn spend(&self, ip: IpAddr) -> Spent {
+        self.spend_at(ip, Instant::now())
+    }
+
+    /// Whole seconds until the window of `ip` rolls over (at least 1), for the
+    /// `Retry-After` of a refusal: the time left, not the window's length.
+    pub fn retry_after_secs(&self, ip: IpAddr) -> u64 {
+        self.retry_after_at(ip, Instant::now())
+    }
+
+    fn retry_after_at(&self, ip: IpAddr, now: Instant) -> u64 {
+        let inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let left = inner
+            .buckets
+            .get(&bucket_key(ip))
+            .map(|b| {
+                self.window
+                    .saturating_sub(now.duration_since(b.window_start))
+            })
+            .unwrap_or(self.window);
+        // Rounded up: a client that waits the whole number given must find the
+        // window over.
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        secs.max(1)
+    }
+
     /// Whether `ip` has used up its budget, without spending any of it.
     pub fn is_exhausted(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
@@ -87,6 +118,10 @@ impl RateLimiter {
     }
 
     fn check_at(&self, ip: IpAddr, now: Instant) -> bool {
+        self.spend_at(ip, now) != Spent::Over
+    }
+
+    fn spend_at(&self, ip: IpAddr, now: Instant) -> Spent {
         let ip = bucket_key(ip);
         // Never `expect`: this runs on every request when the limiter is on,
         // and a poisoned mutex is permanent. One panic anywhere under this
@@ -116,11 +151,27 @@ impl RateLimiter {
             bucket.count = 0;
         }
         if bucket.count >= self.max {
-            return false;
+            return Spent::Over;
         }
         bucket.count += 1;
-        true
+        if bucket.count == self.max {
+            Spent::Last
+        } else {
+            Spent::Within
+        }
     }
+}
+
+/// What [`RateLimiter::spend`] made of a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spent {
+    /// Within the limit, with budget to spare.
+    Within,
+    /// Within the limit, and it took the last of the budget: the next request
+    /// in this window is refused.
+    Last,
+    /// Over the limit.
+    Over,
 }
 
 /// The bucket a client address counts against.
@@ -240,31 +291,77 @@ fn carries_credential(headers: &HeaderMap) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub struct FailedAuth(pub u32);
 
-fn too_many(window_secs: u64) -> Response {
-    refused(window_secs, "rate limit exceeded".to_string())
+/// Why a request was refused with a `429`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The general request budget is spent.
+    TooManyRequests,
+    /// The failed sign-in budget is spent: requests with a key are refused.
+    LockedOut,
 }
 
-/// The answer once an address is out of failed sign-ins. It reads apart from
-/// the general limit, because the cure differs: a correct key is refused
-/// too, and the fix is to find the client still sending a wrong one.
-fn locked_out(window_secs: u64) -> Response {
-    refused(
-        window_secs,
-        format!(
-            "too many failed sign-ins from this address: requests with a key are refused \
-             for up to {window_secs} s, a correct key included; look for a client still \
-             sending an old or wrong key"
-        ),
-    )
+impl Refusal {
+    /// The message, for the JSON body and the reason phrase. The lockout reads
+    /// apart from the general limit because the cure differs: a correct key is
+    /// refused too, and the fix is to find the client still sending a wrong
+    /// one. "Too Many Requests" alone points at load instead.
+    pub fn message(self, retry_after: u64) -> String {
+        match self {
+            Refusal::TooManyRequests => format!(
+                "too many requests from this address (rate_limit.max_requests); \
+                 try again in {retry_after} s"
+            ),
+            Refusal::LockedOut => format!(
+                "too many failed sign-ins from this address: every key, a correct one \
+                 included, is refused for the next {retry_after} s; look for a client \
+                 still sending an old or wrong key"
+            ),
+        }
+    }
 }
 
-fn refused(window_secs: u64, message: String) -> Response {
-    (
-        StatusCode::TOO_MANY_REQUESTS,
-        [(header::RETRY_AFTER, window_secs.to_string())],
-        Json(serde_json::json!({ "error": message })),
-    )
-        .into_response()
+/// A `429` for `refusal`, retryable after `retry_after` seconds.
+///
+/// NuGet and Chocolatey print only the status line, so the message goes in
+/// the reason phrase as well as the JSON body, as it does for every other
+/// client error (see [`crate::error`]). A browser gets a page instead of JSON:
+/// a person whose mistyped admin password locked them out should read why,
+/// and for how long.
+fn refused(refusal: Refusal, retry_after: u64, headers: &HeaderMap) -> Response {
+    let message = refusal.message(retry_after);
+    let retry = [(header::RETRY_AFTER, retry_after.to_string())];
+    let mut response = if accepts_html(headers) {
+        let page = crate::web::throttled_page(refusal, retry_after);
+        (StatusCode::TOO_MANY_REQUESTS, retry, Html(page)).into_response()
+    } else {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            retry,
+            Json(serde_json::json!({ "error": message })),
+        )
+            .into_response()
+    };
+    if let Some(reason) = crate::error::reason_phrase(&message) {
+        response.extensions_mut().insert(reason);
+    }
+    response
+}
+
+/// Whether the client is a browser: it names `text/html` in `Accept`. NuGet
+/// clients and scripts do not.
+fn accepts_html(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| {
+            t.split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("text/html")
+        })
 }
 
 /// Axum middleware enforcing a [`Throttle`]. Wire it with
@@ -278,7 +375,8 @@ pub async fn enforce(State(throttle): State<Throttle>, req: Request, next: Next)
         return next.run(req).await;
     };
     if !throttle.requests.check(ip) {
-        return too_many(throttle.requests.window_secs());
+        let retry = throttle.requests.retry_after_secs(ip);
+        return refused(Refusal::TooManyRequests, retry, req.headers());
     }
     let failures = throttle
         .auth_failures
@@ -287,32 +385,62 @@ pub async fn enforce(State(throttle): State<Throttle>, req: Request, next: Next)
     if let Some(failures) = failures {
         // Out of guesses: refuse before the credential is even compared.
         if failures.is_exhausted(ip) {
-            return locked_out(failures.window_secs());
+            let retry = failures.retry_after_secs(ip);
+            return refused(Refusal::LockedOut, retry, req.headers());
         }
     }
+    // Set by the forwarding-header filter when it dropped headers this
+    // client's peer sent: the lockout then likely covers a whole proxy.
+    let forwarding_ignored = req
+        .extensions()
+        .get::<crate::proxy::ForwardingIgnored>()
+        .is_some();
     let response = next.run(req).await;
     if let Some(failures) = failures {
         let failed = match response.extensions().get::<FailedAuth>() {
             Some(FailedAuth(n)) => *n,
             None => u32::from(response.status() == StatusCode::UNAUTHORIZED),
         };
-        // Past the budget the rest would change nothing.
         for _ in 0..failed {
-            if !failures.check(ip) {
-                // Once per lockout: the next requests with a key are refused
-                // before they get here.
-                tracing::warn!(
-                    client = %ip,
-                    window_secs = failures.window_secs(),
-                    "client locked out after too many failed sign-ins \
-                     (rate_limit.max_failed_auth); requests with a key, a correct one \
-                     included, are refused until the window passes"
-                );
-                break;
+            match failures.spend(ip) {
+                Spent::Within => {}
+                // The failure that used up the budget logs the lockout, once:
+                // the next requests with a key are refused before they get
+                // here, and a request racing this one finds it `Over`.
+                Spent::Last => {
+                    log_lockout(ip, failures, forwarding_ignored);
+                    break;
+                }
+                // Past the budget the rest would change nothing.
+                Spent::Over => break,
             }
         }
     }
     response
+}
+
+fn log_lockout(ip: IpAddr, failures: &RateLimiter, forwarding_ignored: bool) {
+    let secs = failures.retry_after_secs(ip);
+    if forwarding_ignored {
+        tracing::warn!(
+            client = %ip,
+            locked_for_secs = secs,
+            "client locked out after too many failed sign-ins \
+             (rate_limit.max_failed_auth); requests with a key, a correct one \
+             included, are refused until the window passes. This address sent \
+             X-Forwarded-* headers that were ignored because trusted_proxies does \
+             not list it: if it is a reverse proxy, every client behind it is \
+             locked out too"
+        );
+    } else {
+        tracing::warn!(
+            client = %ip,
+            locked_for_secs = secs,
+            "client locked out after too many failed sign-ins \
+             (rate_limit.max_failed_auth); requests with a key, a correct one \
+             included, are refused until the window passes"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -337,6 +465,39 @@ mod tests {
         // After the window elapses, the first IP is allowed again.
         let later = start + Duration::from_secs(61);
         assert!(limiter.check_at(ip(1), later));
+    }
+
+    /// `T1-1`: the request that takes the last of the budget is the one that
+    /// can say so. The next is refused before it is counted, so a lockout
+    /// noticed only on `Over` was never noticed at all.
+    #[test]
+    fn the_request_that_spends_the_budget_is_told() {
+        let limiter = RateLimiter::new(3, Duration::from_secs(60));
+        let now = Instant::now();
+        assert_eq!(limiter.spend_at(ip(1), now), Spent::Within);
+        assert_eq!(limiter.spend_at(ip(1), now), Spent::Within);
+        assert_eq!(limiter.spend_at(ip(1), now), Spent::Last);
+        assert_eq!(limiter.spend_at(ip(1), now), Spent::Over);
+        // A budget of one is spent by its first request.
+        let one = RateLimiter::new(1, Duration::from_secs(60));
+        assert_eq!(one.spend_at(ip(1), now), Spent::Last);
+    }
+
+    /// `Retry-After` is the time left in the window, rounded up, not the
+    /// window's whole length.
+    #[test]
+    fn retry_after_is_the_time_left() {
+        let limiter = RateLimiter::new(1, Duration::from_secs(60));
+        let start = Instant::now();
+        // An address never seen waits at most a window.
+        assert_eq!(limiter.retry_after_at(ip(1), start), 60);
+        limiter.spend_at(ip(1), start);
+        assert_eq!(limiter.retry_after_at(ip(1), start), 60);
+        let later = start + Duration::from_millis(45_500);
+        assert_eq!(limiter.retry_after_at(ip(1), later), 15);
+        // Never 0, which would say "now" while the window still runs.
+        let end = start + Duration::from_secs(60);
+        assert_eq!(limiter.retry_after_at(ip(1), end), 1);
     }
 
     #[test]

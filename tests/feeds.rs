@@ -73,6 +73,135 @@ async fn feeds_are_isolated_and_prefixed() {
     assert!(gallery.status().is_success());
 }
 
+/// With `[[feeds]]` the root is no feed, but it is where a client pointed at
+/// the bare server URL looks. Its 404 names the feeds' service indexes, and
+/// leaves a read-gated feed out, as the root page does.
+#[tokio::test]
+async fn the_root_names_the_feeds_instead_of_a_bare_404() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        let mut private = feed("private");
+        private.read_api_key = Some("read-key".into());
+        c.feeds = vec![feed("dev"), feed("stable"), private];
+    })
+    .await;
+
+    let index = server
+        .client
+        .get(server.url("/v3/index.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(index.status(), reqwest::StatusCode::NOT_FOUND);
+    let body = index.text().await.unwrap();
+    assert!(
+        body.contains("use /dev/v3/index.json or /stable/v3/index.json"),
+        "{body}"
+    );
+    assert!(!body.contains("private"), "{body}");
+
+    let push = push_to(
+        &server,
+        "/api/v2/package",
+        API_KEY,
+        build_nupkg("Root.Pkg", "1.0.0", b"x"),
+    )
+    .await;
+    assert_eq!(push.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(push.text().await.unwrap().contains("no root feed"));
+
+    // `D2-8`: a browser at a wrong address gets the feeds, not a blank page;
+    // a script asking for JSON gets the hint.
+    let get = |path: &'static str, accept: &'static str| {
+        no_redirect()
+            .get(server.url(path))
+            .header("accept", accept)
+            .send()
+    };
+    let nope = get("/nope", "text/html").await.unwrap();
+    assert_eq!(nope.status(), reqwest::StatusCode::NOT_FOUND);
+    // Which of the two depends on `Accept`, and caches are told so.
+    assert!(
+        nope.headers()
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("Accept")),
+        "{:?}",
+        nope.headers()
+    );
+    let page = nope.text().await.unwrap();
+    assert!(page.contains("Page not found"), "{page}");
+    assert!(
+        page.contains("<a class=\"feed\" href=\"/dev\">dev</a>"),
+        "{page}"
+    );
+    assert!(!page.contains("private"), "{page}");
+    let json = get("/nope", "application/json").await.unwrap();
+    assert_eq!(json.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(json.text().await.unwrap().contains("no root feed"));
+    // `D3-4`: under a feed's prefix, that feed's own "Not found", not the
+    // list of feeds that names the feed it was in; with a trailing slash,
+    // first the address without it.
+    let under = get("/stable/nope", "text/html").await.unwrap();
+    assert_eq!(under.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(
+        under
+            .headers()
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("Accept")),
+        "{:?}",
+        under.headers()
+    );
+    let page = under.text().await.unwrap();
+    assert!(!page.contains("Page not found"), "{page}");
+    assert!(
+        page.contains("<h1 class=\"title\">Not found</h1>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("<a href=\"/stable\">Back to the package list</a>"),
+        "{page}"
+    );
+    let json = get("/stable/nope", "application/json").await.unwrap();
+    assert_eq!(json.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(!json.text().await.unwrap().contains("no root feed"));
+    let slashed = get("/stable/admin/?x=1", "text/html").await.unwrap();
+    assert_eq!(slashed.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(slashed.headers()["location"], "/stable/admin?x=1");
+    // A read-gated feed, which the root page does not name, is not named
+    // here either.
+    let gated = get("/private/nope", "text/html").await.unwrap();
+    assert_eq!(gated.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(gated.text().await.unwrap().contains("Page not found"));
+    // A feed's address with a slash leads to the feed.
+    let slash = get("/stable/", "text/html").await.unwrap();
+    assert_eq!(slash.status(), reqwest::StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(slash.headers()["location"], "/stable");
+    // `/docs/`, as `yanuget --help` names it, leads to a feed's docs.
+    let docs = get("/docs/", "text/html").await.unwrap();
+    assert_eq!(docs.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(docs.headers()["location"], "/dev/docs/");
+    let page = get("/docs/clients/", "text/html").await.unwrap();
+    assert_eq!(page.headers()["location"], "/dev/docs/clients/");
+    // `T3-3`: the path is passed on as it came, still encoded, with its
+    // query; an encoded line break is no server error.
+    for (from, to) in [
+        ("/docs", "/dev/docs/"),
+        ("/docs/a%0ab", "/dev/docs/a%0ab"),
+        ("/docs/a%3Fb", "/dev/docs/a%3Fb"),
+        ("/docs/x?y=1", "/dev/docs/x?y=1"),
+    ] {
+        let resp = get(from, "text/html").await.unwrap();
+        assert_eq!(
+            resp.status(),
+            reqwest::StatusCode::TEMPORARY_REDIRECT,
+            "{from}"
+        );
+        assert_eq!(resp.headers()["location"], to, "{from}");
+    }
+}
+
 #[tokio::test]
 async fn approval_ring_withholds_until_approved() {
     let server = spawn_feeds(|c| {
@@ -346,6 +475,107 @@ async fn a_transfer_keeps_whether_the_listing_was_set_by_hand() {
     }
 }
 
+/// `T2-11`: listing a version that is listed already changes nothing, so
+/// it does not mark the listing as set by hand either (which would stop a
+/// mirror from following its upstream's listing). `P2-7`: approving in a
+/// feed that approves nothing says so, and names the feed that does.
+#[tokio::test]
+async fn a_no_op_relist_or_approve_changes_nothing_and_says_why() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        c.admin_api_key = Some(ADMIN_KEY.into());
+        let mut stable = feed("stable");
+        stable.requires_approval = true;
+        c.feeds = vec![feed("dev"), stable];
+    })
+    .await;
+    push_to(
+        &server,
+        "/dev/api/v2/package",
+        API_KEY,
+        build_nupkg("Same.Pkg", "1.0.0", b"x"),
+    )
+    .await;
+    let relist = admin_action(&server, "/dev/admin/packages/same.pkg/1.0.0/relist").await;
+    assert_eq!(relist.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(
+        relist.headers()["location"],
+        "/dev/admin/packages/same.pkg?done=relist&v=1.0.0&same=1#done"
+    );
+    let approve = admin_action(&server, "/dev/admin/packages/same.pkg/1.0.0/approve").await;
+    assert_eq!(approve.status(), reqwest::StatusCode::SEE_OTHER);
+    assert_eq!(
+        approve.headers()["location"],
+        "/dev/admin/packages/same.pkg?done=approve&v=1.0.0&same=1&gate=none&gated=stable#done"
+    );
+
+    let db = SqliteDatabase::connect(&server._dir.path().join("yanuget.db").to_string_lossy())
+        .await
+        .unwrap();
+    let m = db
+        .get_membership("dev", "same.pkg", &NuGetVersion::parse("1.0.0").unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(m.listed);
+    assert!(
+        !m.listing_set,
+        "a relist that changed nothing marked the listing"
+    );
+}
+
+/// `T3-2`: the selection form's "List again" marks only the versions it
+/// relists. One that was listed already keeps following a mirror's
+/// upstream, as after the single relist above.
+#[tokio::test]
+async fn a_bulk_relist_marks_only_the_versions_it_relists() {
+    let server = spawn_feeds(|c| {
+        c.api_key = Some(API_KEY.into());
+        c.admin_api_key = Some(ADMIN_KEY.into());
+        c.feeds = vec![feed("dev")];
+    })
+    .await;
+    for v in ["1.0.0", "2.0.0"] {
+        push_to(
+            &server,
+            "/dev/api/v2/package",
+            API_KEY,
+            build_nupkg("Bulk.Relist", v, b"x"),
+        )
+        .await;
+    }
+    let unlist = server
+        .client
+        .delete(server.url("/dev/api/v2/package/bulk.relist/2.0.0"))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unlist.status(), reqwest::StatusCode::NO_CONTENT);
+    let resp = admin_bulk(
+        &server,
+        "/dev",
+        "bulk.relist",
+        ADMIN_KEY,
+        "op=relist&v=1.0.0&v=2.0.0",
+    )
+    .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+
+    let db = SqliteDatabase::connect(&server._dir.path().join("yanuget.db").to_string_lossy())
+        .await
+        .unwrap();
+    for (v, set) in [("1.0.0", false), ("2.0.0", true)] {
+        let m = db
+            .get_membership("dev", "bulk.relist", &NuGetVersion::parse(v).unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(m.listed, "{v}");
+        assert_eq!(m.listing_set, set, "{v}");
+    }
+}
+
 #[tokio::test]
 async fn admin_can_move_and_copy_versions_into_a_feed_it_administers() {
     let server = spawn_feeds(|c| {
@@ -614,13 +844,18 @@ async fn the_admin_client_promotes_and_approves_across_rings() {
         .await
         .is_success());
 
-    // The server's own reason comes through.
+    // The server's own reason comes through, as a sentence (`D3-9`).
     let err = client("/stable", ADMIN_KEY)
         .run(Action::Promote, "Cli.Pkg", "1.0.0")
         .await
         .unwrap_err()
         .to_string();
-    assert!(err.contains("no promotion target"), "{err}");
+    assert_eq!(
+        err,
+        "promote Cli.Pkg 1.0.0: feed stable has no promotes_to feed, so there is nothing \
+         to promote to; set promotes_to in its [[feeds]] entry (see \
+         /docs/feeds/#release-rings)"
+    );
 
     let err = client("/dev", "wrong-key")
         .run(Action::Disable, "Cli.Pkg", "1.0.0")
@@ -642,6 +877,18 @@ async fn the_admin_client_promotes_and_approves_across_rings() {
         .unwrap_err()
         .to_string();
     assert!(err.contains("has no admin area"), "{err}");
+
+    // `D2-9`: the server's root, with no feed named, is no feed: the client
+    // says which feeds there are rather than blaming a missing admin key.
+    let err = client("", ADMIN_KEY)
+        .run(Action::Disable, "Cli.Pkg", "1.0.0")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("hosts several feeds (dev, stable); pick one with --feed"),
+        "{err}"
+    );
 
     let disabled = client("/dev", ADMIN_KEY)
         .run(Action::Disable, "Cli.Pkg", "1.0.0")

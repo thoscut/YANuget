@@ -32,7 +32,7 @@ pub fn unconfigured<'a>(
 pub fn warning(feed: &StoredFeed) -> String {
     let name = &feed.name;
     format!(
-        "feed {name:?} is not configured, but the database holds {} version(s) for it, {} of \
+        "feed {name} is not configured, but the database holds {} version(s) for it, {} of \
          them in no other feed: nothing serves or cleans them up, and they cannot be \
          overwritten elsewhere. If the feed was renamed, run `yanuget feeds rename {name} \
          <new name>`; if it is gone, `yanuget feeds remove {name}`",

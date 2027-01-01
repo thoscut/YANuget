@@ -258,6 +258,18 @@ pub(super) async fn update_memberships(
             "UPDATE feed_packages SET pending = ?4 WHERE feed = ?1 AND lower_id = ?2 AND normalized_version = ?3",
             0,
         ),
+        // Relisting a version that is listed already changes nothing, so it
+        // does not mark the listing as set by hand either, as the single
+        // relist does (`T2-11`): the mark stops a mirror from following its
+        // upstream's listing. The row still counts as found.
+        MembershipChange::Listed(true) => (
+            "UPDATE feed_packages SET listing_set = CASE WHEN listed = ?4 THEN listing_set ELSE 1 END, listed = ?4 WHERE feed = ?1 AND lower_id = ?2 AND normalized_version = ?3",
+            1,
+        ),
+        MembershipChange::Listed(false) => (
+            "UPDATE feed_packages SET listed = ?4, listing_set = 1 WHERE feed = ?1 AND lower_id = ?2 AND normalized_version = ?3",
+            0,
+        ),
     };
     // Dropping the transaction without committing rolls it back, so an
     // early return below leaves every row as it was.

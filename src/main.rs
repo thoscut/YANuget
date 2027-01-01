@@ -20,11 +20,21 @@ use yanuget::web::{self, AppState, FeedMeta};
 #[derive(Debug, Parser)]
 #[command(
     name = "yanuget",
-    version,
+    version = yanuget::VERSION,
     about = "A fast, streaming NuGet v3 server",
     long_about = "A fast, streaming NuGet v3 server.\n\n\
                   Run without a command to start the server; the commands below \
-                  maintain it. `yanuget config check` tests a configuration first."
+                  maintain it. `yanuget config check` tests a configuration first.",
+    after_help = concat!(
+        "First start: YANUGET_API_KEY=<long random key> yanuget\n\
+         then open the gallery URL it prints, which shows the commands that add the feed \
+         and push a package. Without a push key, anyone who can reach the port may push \
+         and delete.\n\n\
+         Documentation: /docs/ on the running server, or \
+         https://github.com/thoscut/yanuget/tree/v",
+        env!("CARGO_PKG_VERSION"),
+        "/docs"
+    )
 )]
 struct Cli {
     /// Path to a TOML configuration file. Environment variables (`YANUGET_*`)
@@ -54,7 +64,7 @@ enum Command {
     /// directory. The server must be stopped.
     Restore(RestoreArgs),
     /// Act on a version through a running server's admin area: promote,
-    /// approve, enable, disable, pin, unpin or delete.
+    /// approve, enable, disable, pin, unpin, relist or delete.
     Admin(Box<cli::AdminArgs>),
     /// Work with the configuration without starting the server.
     Config(cli::ConfigArgs),
@@ -77,9 +87,13 @@ struct RestoreArgs {
     /// Directory holding a backup written by `yanuget backup`.
     src: std::path::PathBuf,
     /// Replace an existing database and package store. Files the backup does
-    /// not have are removed from the store.
+    /// not have are removed from the store. It first lists the versions the
+    /// backup does not have, which are lost, and asks before going on.
     #[arg(long)]
     force: bool,
+    /// With --force: go on without asking (for scripts).
+    #[arg(long, requires = "force")]
+    yes: bool,
 }
 
 /// Arguments for `yanuget migrate`.
@@ -182,8 +196,24 @@ impl std::fmt::Debug for MigrateArgs {
 }
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+async fn main() -> std::process::ExitCode {
+    match run(Cli::parse()).await {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        // A "no" at a prompt is said as it is, without the "Error:" that
+        // would blame the careful answer.
+        Err(e) if e.is::<Cancelled>() => {
+            eprintln!("{e}");
+            std::process::ExitCode::FAILURE
+        }
+        // As `main` returning the error prints it.
+        Err(e) => {
+            eprintln!("Error: {e:?}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
         Some(Command::Migrate(args)) => run_migrate(cli.config.as_deref(), *args).await,
         Some(Command::Healthcheck) => run_healthcheck(cli.config.as_deref()).await,
@@ -213,14 +243,9 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
         tracing::warn!(variable = %name, "environment variable {name} is not a setting and is ignored");
     }
     let feeds = config.resolved_feeds()?;
-    for feed in &feeds {
-        if feed.api_keys.is_empty() {
-            tracing::warn!(
-                feed = %feed.name,
-                "no API key configured — package push and delete are UNAUTHENTICATED for this feed"
-            );
-        }
-        warn_short_keys(feed);
+    // The same lines `yanuget config check` prints, open feeds included.
+    for warning in yanuget::config_check::startup_warnings(&config, &feeds) {
+        tracing::warn!("{warning}");
     }
     if config.max_package_size_bytes.is_none() {
         tracing::info!("package size limit: unlimited (uploads stream to disk)");
@@ -317,6 +342,14 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
             }));
         }
 
+        // Push-time pruning does not wait for anything: previewing the rules
+        // with `interval_hours = 0` still deletes on every push, which the
+        // log used to say nothing about.
+        // `config check` notes the same, in the same words.
+        if let Some(note) = yanuget::config_check::prune_on_push_note(feed) {
+            tracing::info!(feed = %feed.name, "{note}");
+        }
+
         // Background retention sweep per feed, when enabled.
         if feed.retention.enabled
             && feed.retention.interval_hours > 0
@@ -331,8 +364,9 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
             // The first sweep waits a while rather than running at startup:
             // whoever just turned retention on gets time to look at
             // /admin/retention, or to stop the server, before anything goes.
-            let first_in =
-                Duration::from_secs(interval.saturating_mul(3600)).min(RETENTION_FIRST_SWEEP_DELAY);
+            // (`interval_hours` is at least one hour, so this is never longer
+            // than the interval.)
+            let first_in = RETENTION_FIRST_SWEEP_DELAY;
             tracing::info!(
                 feed = %feed_name,
                 interval_hours = interval,
@@ -341,6 +375,13 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
                 first_in.as_secs() / 60,
                 feed.prefix
             );
+            // The admin page says when, not only how often.
+            let after = |d: Duration| {
+                jiff::SignedDuration::try_from(d)
+                    .ok()
+                    .and_then(|d| jiff::Timestamp::now().checked_add(d).ok())
+            };
+            cleanup.set_next(after(first_in));
             background.push(tokio::spawn(async move {
                 // `interval_hours` comes from configuration as a `u64`; the
                 // multiplication into seconds would overflow (a panic in debug,
@@ -355,6 +396,7 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
                         _ = tick.tick() => {}
                         _ = shutdown.changed() => break,
                     }
+                    cleanup.set_next(after(period));
                     // Not raced against shutdown: dropping a sweep mid-way
                     // abandons it at whatever await it reached, between a
                     // version's files and its rows. It checks for shutdown
@@ -446,17 +488,7 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
             if let Some(addr) = bound {
                 let scheme = config.scheme();
                 tracing::info!("YANuget listening on {scheme}://{addr}");
-                let feed_names: Vec<&str> = feeds.iter().map(|f| f.name.as_str()).collect();
-                print!(
-                    "{}",
-                    banner(
-                        scheme,
-                        addr,
-                        &feed_names,
-                        &config.data_dir,
-                        feeds.iter().any(|f| f.api_keys.is_empty()),
-                    )
-                );
+                print!("{}", banner(scheme, addr, &config, &feeds));
             }
         }
         // Failed before binding (a bad certificate, a port in use).
@@ -481,78 +513,98 @@ async fn run_server(config_path: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-use yanuget::config_check::MIN_KEY_CHARS;
-
-/// How long after startup the first scheduled retention sweep runs (or one
-/// interval, when that is shorter).
+/// How long after startup the first scheduled retention sweep runs.
 const RETENTION_FIRST_SWEEP_DELAY: Duration = Duration::from_secs(15 * 60);
-
-/// Warn about each short key a feed accepts, naming its role but never the key.
-///
-/// The rate limiter bounds guessing, it does not prevent it: at the default
-/// failed-authentication budget a client still gets tens of thousands of
-/// guesses a day. A key of 32 random characters makes that irrelevant; a
-/// memorable word does not.
-fn warn_short_keys(feed: &yanuget::config::ResolvedFeed) {
-    for role in yanuget::config_check::short_key_roles(feed) {
-        let key = yanuget::config_check::with_article(role);
-        tracing::warn!(
-            feed = %feed.name,
-            role,
-            "{key} key is shorter than {MIN_KEY_CHARS} characters; use a long random one"
-        );
-    }
-}
 
 /// The block printed on startup: where the server is, what it is serving, and
 /// the one thing that is most likely to be wrong.
 ///
 /// The URLs are the point. The first thing anyone does with a fresh package
 /// server is paste its service index into a client, and hunting for the path is
-/// a poor first minute. A wildcard bind is shown as `localhost`, because
+/// a poor first minute. So every feed gets its own line, under its prefix:
+/// with `[[feeds]]` there is no service index at the root at all. `base_url`,
+/// when set, is what clients are told everywhere else, so it is used here
+/// too. Without it a wildcard bind is shown as `localhost`, because
 /// `https://0.0.0.0:5000` is not a URL anything will accept.
 fn banner(
     scheme: &str,
     addr: std::net::SocketAddr,
-    feeds: &[&str],
-    data_dir: &std::path::Path,
-    unauthenticated: bool,
+    config: &Config,
+    feeds: &[yanuget::config::ResolvedFeed],
 ) -> String {
     use std::fmt::Write as _;
     use std::io::IsTerminal;
 
-    let colour = std::io::stdout().is_terminal();
-    let (bold, dim, warn, off) = if colour {
+    let (bold, dim, warn, off) = if colour(std::io::stdout().is_terminal()) {
         ("\x1b[1m", "\x1b[2m", "\x1b[33m", "\x1b[0m")
     } else {
         ("", "", "", "")
     };
 
-    let host = match addr.ip() {
-        ip if ip.is_unspecified() => "localhost".to_string(),
-        std::net::IpAddr::V6(ip) => format!("[{ip}]"),
-        ip => ip.to_string(),
+    let base = match config.base_url.as_deref() {
+        Some(base) => base.trim_end_matches('/').to_string(),
+        None => {
+            let host = match addr.ip() {
+                ip if ip.is_unspecified() => "localhost".to_string(),
+                std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+                ip => ip.to_string(),
+            };
+            format!("{scheme}://{host}:{}", addr.port())
+        }
     };
-    let base = format!("{scheme}://{host}:{}", addr.port());
 
     let mut out = format!(
         "\n  {bold}YANuget{off} {dim}{version}{off}\n\n",
-        version = env!("CARGO_PKG_VERSION"),
+        version = yanuget::VERSION,
     );
     let mut row = |label: &str, value: &str| {
         let _ = writeln!(out, "    {dim}{label:<15}{off}{value}");
     };
     row("Gallery", &format!("{base}/"));
-    row("Service index", &format!("{base}/v3/index.json"));
-    row("Documentation", &format!("{base}/docs/"));
-    row("Feeds", &feeds.join(", "));
-    row("Data", &data_dir.display().to_string());
+    for (i, feed) in feeds.iter().enumerate() {
+        let label = if i == 0 { "Service index" } else { "" };
+        row(label, &format!("{base}{}/v3/index.json", feed.prefix));
+    }
+    // Where relist, approve and the retention preview are; only a feed with
+    // an admin key has the area.
+    let admin = feeds.iter().filter(|f| f.admin_api_key.is_some());
+    for (i, feed) in admin.enumerate() {
+        let label = if i == 0 { "Admin" } else { "" };
+        row(label, &format!("{base}{}/admin", feed.prefix));
+    }
+    // The documentation is part of each feed's gallery, and not there at
+    // all without the web UI. With `[[feeds]]`, `/docs/` at the root leads
+    // to the first feed anyone may read, so the banner names that one
+    // address (`T3-6`); only when every feed is read-gated is there none.
+    if let (true, Some(first)) = (config.enable_web_ui, feeds.first()) {
+        let at_root = feeds
+            .iter()
+            .any(|f| f.prefix.is_empty() || f.read_api_key.is_none());
+        let prefix = if at_root { "" } else { first.prefix.as_str() };
+        row("Documentation", &format!("{base}{prefix}/docs/"));
+    }
+    let names: Vec<&str> = feeds.iter().map(|f| f.name.as_str()).collect();
+    row("Feeds", &names.join(", "));
+    row("Data", &config.data_dir.display().to_string());
 
-    if unauthenticated {
+    let open: Vec<&str> = feeds
+        .iter()
+        .filter(|f| f.api_keys.is_empty())
+        .map(|f| f.name.as_str())
+        .collect();
+    if !open.is_empty() {
+        // A single implicit feed needs no name; with several, which ones are
+        // open is the whole point.
+        let which = if feeds.len() > 1 {
+            format!(" for {}", open.join(", "))
+        } else {
+            String::new()
+        };
         let _ = write!(
             out,
-            "\n  {warn}!{off}  No API key configured \u{2014} push and delete are open to anyone \
-             who can reach this port.\n     Set {bold}YANUGET_API_KEY{off} to require one.\n"
+            "\n  {warn}!{off}  No push key configured{which} \u{2014} {open}.\n     \
+             Set {bold}YANUGET_API_KEY{off} to require one.\n",
+            open = yanuget::config_check::OPEN_FEED,
         );
     }
     out.push('\n');
@@ -602,9 +654,10 @@ async fn run_backup(config_path: Option<&str>, args: BackupArgs) -> anyhow::Resu
         .await?;
     let m = &s.manifest;
     println!(
-        "Backed up {} package versions, {} files ({}) from {} to {}: {} copied ({}), {} removed.",
-        m.packages,
+        "Backed up {}, {} file{} ({}) from {} to {}: {} copied ({}), {} removed.",
+        package_versions(m.packages),
         m.files,
+        if m.files == 1 { "" } else { "s" },
         indicatif::HumanBytes(m.bytes),
         yanuget::backup::target(&config),
         args.dest.display(),
@@ -633,6 +686,12 @@ async fn run_restore(config_path: Option<&str>, args: RestoreArgs) -> anyhow::Re
     init_tracing_quiet();
     let config = Config::load(config_path)?;
     let _data_lock = refuse_while_serving(&config, "restoring").await?;
+    if args.force {
+        if let Some(plan) = yanuget::backup::plan_restore(&config, &args.src).await? {
+            eprint!("{}", describe_restore_plan(&plan, yanuget::time::now()));
+            confirm_restore(args.yes)?;
+        }
+    }
     let s = yanuget::backup::restore(
         &config,
         &args.src,
@@ -641,15 +700,163 @@ async fn run_restore(config_path: Option<&str>, args: RestoreArgs) -> anyhow::Re
     )
     .await?;
     println!(
-        "Restored the backup of {} ({} package versions, {} files) into {}: {} copied, {} removed.",
+        "Restored the backup of {} ({}, {} file{}) into {}: {} copied, {} removed.",
         s.manifest.created.strftime("%Y-%m-%d %H:%M:%S UTC"),
-        s.manifest.packages,
+        package_versions(s.manifest.packages),
         s.manifest.files,
+        if s.manifest.files == 1 { "" } else { "s" },
         yanuget::backup::target(&config),
         s.copied,
         s.removed,
     );
     Ok(())
+}
+
+/// "1 package version", "4 package versions": as `backup`, the restore
+/// prompt and the line after a restore count them.
+fn package_versions(n: u64) -> String {
+    format!("{n} package version{}", if n == 1 { "" } else { "s" })
+}
+
+/// What `restore --force` is about to replace, by name: "2 removed" after
+/// the fact said nothing about which versions were gone. It leads with how
+/// old the backup is, the one fact that shows the wrong directory was picked,
+/// and counts versions the way `backup` and the line after a restore do.
+fn describe_restore_plan(plan: &yanuget::backup::RestorePlan, now: jiff::Timestamp) -> String {
+    use std::fmt::Write as _;
+    /// Enough to see what is at stake; the count says how many more.
+    const SHOWN: usize = 20;
+    /// A backup older than this is pointed out.
+    const OLD: i64 = 7 * 24 * 3600;
+    let versions = package_versions;
+    let mut out = format!(
+        "The target already holds data ({}).\n",
+        plan.existing.join(", ")
+    );
+    let backup = &plan.backup;
+    let age = now.as_second() - backup.created.as_second();
+    let _ = writeln!(
+        out,
+        "The backup is from {} ({} ago) and holds {}.",
+        backup.created.strftime("%Y-%m-%d %H:%M UTC"),
+        describe_age(age),
+        versions(backup.packages),
+    );
+    if age > OLD {
+        let _ = writeln!(
+            out,
+            "That is more than a week old; check that it is the backup you mean."
+        );
+    }
+    let _ = writeln!(
+        out,
+        "Everything done since then is undone: pushes, approvals, pins, disabled and \
+         promoted versions, attached files."
+    );
+    if let Some(reason) = &plan.unreadable {
+        let _ = writeln!(
+            out,
+            "The live database could not be read ({reason}); its versions cannot be \
+             listed, and everything in it is replaced, which is what a restore is for."
+        );
+        return out;
+    }
+    // A version in two feeds is one version, as `backup` counts it, and two
+    // entries; what is lost is counted in entries, since that is what the
+    // list names.
+    let (held, unit) = if plan.live_entries == plan.live_versions {
+        (versions(plan.live_versions), None)
+    } else {
+        let entries = plan.live_entries;
+        (
+            format!(
+                "{} ({entries} feed entr{})",
+                versions(plan.live_versions),
+                if entries == 1 { "y" } else { "ies" }
+            ),
+            Some(()),
+        )
+    };
+    match plan.lost.len() {
+        0 => {
+            let _ = writeln!(
+                out,
+                "The data directory holds {held}; all of them are in the backup, and \
+                 changes to them since the backup are lost."
+            );
+        }
+        lost => {
+            let what = match (unit, lost) {
+                (None, 1) => "1 is".to_string(),
+                (None, n) => format!("{n} are"),
+                (Some(()), 1) => "1 feed entry is".to_string(),
+                (Some(()), n) => format!("{n} feed entries are"),
+            };
+            let _ = writeln!(
+                out,
+                "The data directory holds {held}; {what} not in the backup and will be \
+                 lost:"
+            );
+            for version in plan.lost.iter().take(SHOWN) {
+                let _ = writeln!(out, "  {version}");
+            }
+            if lost > SHOWN {
+                let _ = writeln!(out, "  ... and {} more", lost - SHOWN);
+            }
+        }
+    }
+    out
+}
+
+/// How long ago something was, in the two largest units that matter: "3 h
+/// 12 min", "5 days 2 h". A time ahead of this clock counts as now.
+fn describe_age(seconds: i64) -> String {
+    let s = seconds.max(0);
+    let (days, hours, minutes) = (s / 86_400, s % 86_400 / 3600, s % 3600 / 60);
+    let plural = |n: i64| if n == 1 { "" } else { "s" };
+    if days > 0 {
+        format!("{days} day{} {hours} h", plural(days))
+    } else if hours > 0 {
+        format!("{hours} h {minutes} min")
+    } else if minutes > 0 {
+        format!("{minutes} min")
+    } else {
+        "less than a minute".to_string()
+    }
+}
+
+/// The operator said no at the prompt: not a failure to report as an error,
+/// though the exit status is still 1, so a script sees that nothing happened.
+#[derive(Debug)]
+struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Cancelled; nothing was changed.")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+/// Go on with a restore over existing data only when told to: `--yes`, or a
+/// "y" typed at the prompt. Without a terminal to ask on, it stops.
+fn confirm_restore(yes: bool) -> anyhow::Result<()> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("nothing was changed; run it again with --yes to replace the data");
+    }
+    eprint!("Replace it with the backup? [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().lock().read_line(&mut answer)?;
+    if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        Err(Cancelled.into())
+    }
 }
 
 /// Refuse to go on while a server uses the data: what follows writes to the
@@ -702,11 +909,21 @@ fn local_addr(config: &Config) -> std::net::SocketAddr {
     SocketAddr::new(ip, config.port)
 }
 
+/// Whether output to a stream colours its text: only when a person is
+/// reading it in a terminal, and `NO_COLOR` (<https://no-color.org>) is not
+/// set. Escape codes in a file, `journalctl` or a log collector are clutter
+/// that also breaks searching the lines.
+fn colour(is_terminal: bool) -> bool {
+    is_terminal && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
 fn init_tracing() {
+    use std::io::IsTerminal;
+
     let filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new("info,yanuget=info,tower_http=info"));
     tracing_subscriber::registry()
-        .with(fmt::layer())
+        .with(fmt::layer().with_ansi(colour(std::io::stdout().is_terminal())))
         .with(filter)
         .init();
 }
@@ -714,10 +931,16 @@ fn init_tracing() {
 /// Quieter logging for the migrate command so warnings don't fight the progress
 /// bars. `RUST_LOG` still overrides this when set.
 fn init_tracing_quiet() {
+    use std::io::IsTerminal;
+
     let filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,yanuget=warn"));
     let _ = tracing_subscriber::registry()
-        .with(fmt::layer().with_writer(std::io::stderr))
+        .with(
+            fmt::layer()
+                .with_writer(std::io::stderr)
+                .with_ansi(colour(std::io::stderr().is_terminal())),
+        )
         .with(filter)
         .try_init();
 }
@@ -1052,17 +1275,52 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::path::Path;
 
+    /// Resolve `feeds` (none: the implicit root feed) the way the server
+    /// does, with `key` as the global push key.
+    fn render_with(
+        addr: SocketAddr,
+        feeds: &[&str],
+        key: Option<&str>,
+        customize: impl FnOnce(&mut Config),
+    ) -> String {
+        let mut config = Config {
+            data_dir: Path::new("/var/lib/yanuget").to_path_buf(),
+            api_key: key.map(str::to_string),
+            feeds: feeds
+                .iter()
+                .map(|name| yanuget::config::FeedConfig {
+                    name: name.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Config::default()
+        };
+        customize(&mut config);
+        let resolved = config.resolved_feeds().unwrap();
+        banner("https", addr, &config, &resolved)
+    }
+
+    /// `L1-12`: `--help` says how a first start goes and where the
+    /// documentation is.
+    #[test]
+    fn help_shows_the_first_start_and_the_docs() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("First start: YANUGET_API_KEY="), "{help}");
+        assert!(help.contains("/docs/ on the running server"), "{help}");
+        assert!(
+            help.contains(concat!("tree/v", env!("CARGO_PKG_VERSION"), "/docs")),
+            "{help}"
+        );
+    }
+
     fn render(addr: SocketAddr, feeds: &[&str], unauthenticated: bool) -> String {
-        banner(
-            "https",
-            addr,
-            feeds,
-            Path::new("/var/lib/yanuget"),
-            unauthenticated,
-        )
+        let key = (!unauthenticated).then_some("a-key-long-enough-for-anything-0123");
+        render_with(addr, feeds, key, |_| {})
     }
 
     #[test]
@@ -1155,17 +1413,13 @@ mod tests {
 
     #[test]
     fn banner_shows_the_urls_a_client_needs() {
-        let out = render(
-            SocketAddr::from(([127, 0, 0, 1], 5000)),
-            &["default"],
-            false,
-        );
+        let out = render(SocketAddr::from(([127, 0, 0, 1], 5000)), &[], false);
         assert!(
             out.contains("https://127.0.0.1:5000/v3/index.json"),
             "{out}"
         );
         assert!(out.contains("https://127.0.0.1:5000/docs/"), "{out}");
-        assert!(out.contains(env!("CARGO_PKG_VERSION")), "{out}");
+        assert!(out.contains(yanuget::VERSION), "{out}");
         assert!(out.contains("/var/lib/yanuget"), "{out}");
     }
 
@@ -1175,7 +1429,7 @@ mod tests {
         // pasting it is the obvious thing to do with a printed URL.
         let v4 = render(
             SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 5000),
-            &["default"],
+            &[],
             false,
         );
         assert!(v4.contains("https://localhost:5000/"), "{v4}");
@@ -1183,7 +1437,7 @@ mod tests {
 
         let v6 = render(
             SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 5000),
-            &["default"],
+            &[],
             false,
         );
         assert!(v6.contains("https://localhost:5000/"), "{v6}");
@@ -1192,7 +1446,7 @@ mod tests {
     #[test]
     fn a_literal_ipv6_address_is_bracketed() {
         let addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 5000);
-        let out = render(addr, &["default"], false);
+        let out = render(addr, &[], false);
         assert!(out.contains("https://[::1]:5000/v3/index.json"), "{out}");
     }
 
@@ -1207,18 +1461,141 @@ mod tests {
     }
 
     #[test]
+    fn each_feed_gets_its_own_service_index_and_none_is_at_the_root() {
+        // With `[[feeds]]` the root answers 404 for /v3/index.json; the
+        // banner used to print exactly that URL.
+        let out = render(
+            SocketAddr::from(([127, 0, 0, 1], 5000)),
+            &["dev", "stable"],
+            false,
+        );
+        assert!(
+            out.contains("https://127.0.0.1:5000/dev/v3/index.json"),
+            "{out}"
+        );
+        assert!(
+            out.contains("https://127.0.0.1:5000/stable/v3/index.json"),
+            "{out}"
+        );
+        assert!(!out.contains(":5000/v3/index.json"), "{out}");
+        // `T3-6`: the documentation is a feed's page too, and the root's
+        // `/docs/` picks the feed, so that is the one address named.
+        assert!(out.contains("https://127.0.0.1:5000/docs/"), "{out}");
+        assert!(!out.contains("/dev/docs/"), "{out}");
+        // With every feed read-gated the root has no `/docs/`.
+        let gated = render_with(
+            SocketAddr::from(([127, 0, 0, 1], 5000)),
+            &["dev", "stable"],
+            Some("a-key-long-enough-for-anything-0123"),
+            |c| {
+                for f in &mut c.feeds {
+                    f.read_api_key = Some("a-read-key-long-enough-0123456789".into());
+                }
+            },
+        );
+        assert!(
+            gated.contains("https://127.0.0.1:5000/dev/docs/"),
+            "{gated}"
+        );
+    }
+
+    #[test]
+    fn the_banner_uses_base_url_when_set() {
+        let out = render_with(
+            SocketAddr::from(([0, 0, 0, 0], 5000)),
+            &["internal"],
+            Some("a-key-long-enough-for-anything-0123"),
+            |c| c.base_url = Some("https://nuget.example.com/".into()),
+        );
+        assert!(
+            out.contains("https://nuget.example.com/internal/v3/index.json"),
+            "{out}"
+        );
+        assert!(!out.contains("localhost"), "{out}");
+    }
+
+    #[test]
+    fn the_unauthenticated_warning_names_the_open_feeds() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let out = render_with(addr, &["dev", "stable"], None, |c| {
+            c.feeds[1].api_key = Some("a-key-long-enough-for-anything-0123".into());
+        });
+        assert!(
+            out.contains(
+                "No push key configured for dev \u{2014} push and delete are open to anyone who \
+                 can reach the server.\n"
+            ),
+            "{out}"
+        );
+        // A single implicit feed has nothing to name.
+        let single = render(addr, &[], true);
+        assert!(
+            single.contains("No push key configured \u{2014}"),
+            "{single}"
+        );
+    }
+
+    /// `D2-14`: the admin area is in the banner, for each feed that has one.
+    #[test]
+    fn the_banner_names_the_admin_area_where_there_is_one() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 5000));
+        let out = render_with(addr, &["dev", "stable"], None, |c| {
+            c.feeds[1].admin_api_key = Some("an-admin-key-long-enough-0123456789".into());
+        });
+        assert!(
+            out.contains("Admin          https://127.0.0.1:5000/stable/admin\n"),
+            "{out}"
+        );
+        assert!(!out.contains("/dev/admin"), "{out}");
+        let single = render_with(addr, &[], None, |c| {
+            c.admin_api_key = Some("an-admin-key-long-enough-0123456789".into());
+        });
+        assert!(
+            single.contains("https://127.0.0.1:5000/admin\n"),
+            "{single}"
+        );
+        assert!(!render(addr, &[], false).contains("/admin"));
+    }
+
+    #[test]
+    fn the_documentation_link_is_left_out_without_the_web_ui() {
+        let out = render_with(SocketAddr::from(([127, 0, 0, 1], 5000)), &[], None, |c| {
+            c.enable_web_ui = false
+        });
+        assert!(!out.contains("/docs/"), "{out}");
+    }
+
+    #[test]
     fn an_unauthenticated_feed_is_called_out() {
         let addr = SocketAddr::from(([127, 0, 0, 1], 5000));
-        assert!(render(addr, &["default"], true).contains("No API key configured"));
-        assert!(!render(addr, &["default"], false).contains("No API key configured"));
+        assert!(render(addr, &[], true).contains("No push key configured"));
+        assert!(!render(addr, &[], false).contains("No push key configured"));
     }
 
     #[test]
     fn the_banner_carries_no_escape_codes_when_not_a_terminal() {
         // Tests capture stdout, so this exercises the non-terminal path — which
         // is also the one that ends up in `docker logs` and journald.
-        let out = render(SocketAddr::from(([127, 0, 0, 1], 5000)), &["default"], true);
+        let out = render(SocketAddr::from(([127, 0, 0, 1], 5000)), &[], true);
         assert!(!out.contains('\x1b'), "{out}");
+    }
+
+    #[test]
+    fn the_reported_version_is_the_crate_version_plus_at_most_a_commit() {
+        let rest = yanuget::VERSION
+            .strip_prefix(env!("CARGO_PKG_VERSION"))
+            .expect("starts with the crate version");
+        if let Some(commit) = rest.strip_prefix('+') {
+            assert!(
+                commit.len() >= 7 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+                "{}",
+                yanuget::VERSION
+            );
+        } else {
+            assert_eq!(rest, "", "{}", yanuget::VERSION);
+        }
+        let cli = Cli::command().render_version();
+        assert_eq!(cli.trim(), format!("yanuget {}", yanuget::VERSION));
     }
 
     #[test]
@@ -1256,5 +1633,124 @@ mod tests {
             healthcheck_url(&bound),
             "https://10.1.2.3:5000/health/ready"
         );
+    }
+
+    fn plan(
+        created: &str,
+        backed_up: u64,
+        live: (u64, u64),
+        lost: &[&str],
+        unreadable: Option<&str>,
+    ) -> yanuget::backup::RestorePlan {
+        yanuget::backup::RestorePlan {
+            existing: vec!["/d/yanuget.db".into()],
+            backup: yanuget::backup::Manifest {
+                format: 1,
+                yanuget_version: "0.11.0".into(),
+                created: created.parse().unwrap(),
+                packages: backed_up,
+                files: 0,
+                bytes: 0,
+                missing: Vec::new(),
+                tls: false,
+            },
+            live_versions: live.0,
+            live_entries: live.1,
+            lost: lost
+                .iter()
+                .map(|v| yanuget::backup::LostVersion {
+                    feed: "dev".into(),
+                    id: "Foo".into(),
+                    version: v.to_string(),
+                    kept_in: Vec::new(),
+                })
+                .collect(),
+            unreadable: unreadable.map(str::to_string),
+        }
+    }
+
+    /// `P2-3`: the prompt says how old the backup is and that what was done
+    /// since is undone, also when no version is missing from it.
+    #[test]
+    fn the_restore_prompt_says_when_the_backup_is_from() {
+        let now: jiff::Timestamp = "2026-12-29T15:53:30Z".parse().unwrap();
+        let said = describe_restore_plan(&plan("2026-12-29T12:41:00Z", 4, (4, 4), &[], None), now);
+        assert!(
+            said.contains(
+                "The backup is from 2026-12-29 12:41 UTC (3 h 12 min ago) and holds 4 package versions."
+            ),
+            "{said}"
+        );
+        assert!(
+            said.contains("approvals, pins, disabled and promoted versions"),
+            "{said}"
+        );
+        assert!(
+            said.contains("The data directory holds 4 package versions; all of them are in the backup, and changes to them since the backup are lost."),
+            "{said}"
+        );
+        assert!(!said.contains("goes back to its state"), "{said}");
+        assert!(!said.contains("more than a week"), "{said}");
+
+        let old = describe_restore_plan(&plan("2026-12-01T12:00:00Z", 4, (4, 4), &[], None), now);
+        assert!(old.contains("(28 days 3 h ago)"), "{old}");
+        assert!(old.contains("more than a week old"), "{old}");
+    }
+
+    /// `P2-4`: versions are counted as `backup` counts them; feed entries,
+    /// which the lost list names, are counted apart.
+    #[test]
+    fn the_restore_prompt_counts_versions_as_backup_does() {
+        let now: jiff::Timestamp = "2026-12-29T13:00:00Z".parse().unwrap();
+        let said = describe_restore_plan(
+            &plan("2026-12-29T12:41:00Z", 4, (5, 7), &["3.0.0"], None),
+            now,
+        );
+        assert!(
+            said.contains(
+                "The data directory holds 5 package versions (7 feed entries); 1 feed entry is not in the backup and will be lost:\n  Foo 3.0.0 (dev)\n"
+            ),
+            "{said}"
+        );
+        let same = describe_restore_plan(
+            &plan("2026-12-29T12:41:00Z", 1, (2, 2), &["3.0.0"], None),
+            now,
+        );
+        assert!(
+            same.contains(
+                "The data directory holds 2 package versions; 1 is not in the backup and will be lost:"
+            ),
+            "{same}"
+        );
+    }
+
+    /// `T2-1`: a live database that cannot be read is said so, not listed.
+    #[test]
+    fn the_restore_prompt_names_an_unreadable_database() {
+        let now: jiff::Timestamp = "2026-12-29T13:00:00Z".parse().unwrap();
+        let said = describe_restore_plan(
+            &plan(
+                "2026-12-29T12:41:00Z",
+                4,
+                (0, 0),
+                &[],
+                Some("file is not a database"),
+            ),
+            now,
+        );
+        assert!(
+            said.contains("The live database could not be read (file is not a database); its versions cannot be listed, and everything in it is replaced, which is what a restore is for."),
+            "{said}"
+        );
+        assert!(!said.contains("directory holds"), "{said}");
+    }
+
+    #[test]
+    fn ages_are_said_in_two_units() {
+        assert_eq!(describe_age(-5), "less than a minute");
+        assert_eq!(describe_age(59), "less than a minute");
+        assert_eq!(describe_age(60), "1 min");
+        assert_eq!(describe_age(3600 + 120), "1 h 2 min");
+        assert_eq!(describe_age(86_400 + 7200), "1 day 2 h");
     }
 }

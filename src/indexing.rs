@@ -60,6 +60,27 @@ pub struct IndexOptions {
     /// upstream has unlisted. Not set by hand, so the mirror keeps following
     /// the upstream's listing for it. An overwrite keeps the listing it had.
     pub unlisted: bool,
+    /// How the pusher could delete a version of this feed for good, for the
+    /// advice of a refused re-push. Only a push sets it.
+    pub delete_for_good: DeleteForGood,
+    /// Other feeds a refusal may name as holding a version: those anyone can
+    /// read. A feed behind a read key is never named, so the key of one feed
+    /// tells nothing about what another holds.
+    pub nameable_feeds: Vec<String>,
+}
+
+/// Who can delete a version of a feed for good, so that the same version can
+/// be pushed again.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DeleteForGood {
+    /// Nobody; or this is not a push, and a pusher's advice does not apply.
+    #[default]
+    No,
+    /// Anyone with the push key: `hard_delete_enabled` makes `nuget delete`
+    /// remove it.
+    PushKey,
+    /// Only an admin: the admin area, or `yanuget admin delete`.
+    Admin,
 }
 
 /// The id/version a caller requires the indexed manifest to declare.
@@ -252,7 +273,7 @@ async fn index_inner(
         //     would advertise a hash and size that do not describe those bytes,
         //     so only the same content may join.
         if !same_content {
-            return Err(taken(feed, &id, &version));
+            return Err(taken(db, feed, &id, &version, options).await);
         }
         if payload_present {
             let _ = tokio::fs::remove_file(temp_path).await;
@@ -284,18 +305,34 @@ async fn index_inner(
             )));
         }
     } else if !options.overwrite.allows(version.is_prerelease()) {
+        // Deleting and pushing again is only a way out for a version that no
+        // other feed holds (it would keep the old bytes, and refuse the new
+        // ones), and not for one an admin of this feed approved: approving
+        // vouched for those bytes.
+        let approved = options.pending && !previous.pending;
+        let delete = if options.delete_for_good != DeleteForGood::No
+            && !approved
+            && db.feed_count(&id, &version).await? == 1
+        {
+            options.delete_for_good
+        } else {
+            DeleteForGood::No
+        };
         return Err(Error::VersionExists(already_here(
+            feed,
             &id,
             &version,
             Some(&previous),
             options.overwrite,
+            delete,
+            same_content,
         )));
     }
     // Another feed holding this version pins its payload: the stored bytes
     // cannot be replaced from here, so only an identical re-push can succeed.
     // Not so while every feed holding it is still waiting for approval.
     if !same_content && !pending_only && db.feed_count(&id, &version).await? > 1 {
-        return Err(taken(feed, &id, &version));
+        return Err(taken(db, feed, &id, &version, options).await);
     }
     // An overwrite replaces the build, not the operator's decisions about the
     // version: a push key must not be able to undo an admin's disable or
@@ -336,6 +373,7 @@ async fn index_inner(
         Swap::PendingOnly {
             drop_files: !same_content,
             others: &others,
+            nameable: &options.nameable_feeds,
         }
     } else {
         Swap::Any
@@ -381,6 +419,7 @@ enum Swap<'a> {
     PendingOnly {
         drop_files: bool,
         others: &'a [(String, policy::PolicyOutcome)],
+        nameable: &'a [String],
     },
 }
 
@@ -397,8 +436,12 @@ impl Swap<'_> {
                 .replace_version(package, membership)
                 .await
                 .map(|()| Vec::new()),
-            Swap::PendingOnly { drop_files, others } => {
-                db.replace_pending_version(package, membership, drop_files, others)
+            Swap::PendingOnly {
+                drop_files,
+                others,
+                nameable,
+            } => {
+                db.replace_pending_version(package, membership, drop_files, others, nameable)
                     .await
             }
         }
@@ -582,14 +625,35 @@ async fn keep_aside(
 /// stores. An id and version are one namespace across every feed, so this is
 /// logged as the failure it is rather than mistaken for a benign race (a
 /// mirror fetch that loses to a concurrent one gets `PackageAlreadyExists`).
-fn taken(feed: &str, id: &str, version: &NuGetVersion) -> Error {
+///
+/// It names a feed that serves the version, where that feed is one anyone
+/// can read (`options.nameable_feeds`): someone who sees only their own feed
+/// would otherwise look for the stored version in vain.
+async fn taken(
+    db: &dyn PackageDatabase,
+    feed: &str,
+    id: &str,
+    version: &NuGetVersion,
+    options: &IndexOptions,
+) -> Error {
     let normalized = version.normalized();
     tracing::warn!(
         %feed, %id, version = %normalized,
         "refused: different content is already stored under this id and version"
     );
+    let mut holder = None;
+    for other in options.nameable_feeds.iter().filter(|f| *f != feed) {
+        if db.is_servable(other, id, version).await.unwrap_or(false) {
+            holder = Some(other);
+            break;
+        }
+    }
+    let place = match holder {
+        Some(other) => format!("in feed {other}"),
+        None => "on this server".to_string(),
+    };
     Error::Conflict(format!(
-        "{id} {normalized} is already stored with different content; an id and \
+        "{id} {normalized} is already stored {place} with different content; an id and \
          version name one package across every feed. {}",
         new_version_advice(version)
     ))
@@ -604,13 +668,45 @@ fn taken(feed: &str, id: &str, version: &NuGetVersion) -> Error {
 /// `hard_delete_enabled` is only unlisted — still there, still downloadable —
 /// so pushing a corrected build under the same version was refused with
 /// nothing but "409 (Conflict)".
+///
+/// The most common case is no mistake at all: a CI run pushing again what an
+/// earlier run already pushed. With `same_content` the refusal says so,
+/// rather than asking for a new version nobody needs.
 fn already_here(
+    feed: &str,
     id: &str,
     version: &NuGetVersion,
     state: Option<&Membership>,
     overwrite: OverwriteMode,
+    delete: DeleteForGood,
+    same_content: bool,
 ) -> String {
     let normalized = version.normalized();
+    // The single implicit feed has a name nobody gave it.
+    let implicit = feed == crate::config::DEFAULT_FEED;
+    if same_content {
+        // Still a refusal (`409`, as clients expect), but one to ignore.
+        const SKIP: &str = "In CI, dotnet nuget push --skip-duplicate treats this as success.";
+        let (state, rest) = match state {
+            Some(m) if m.pending => (
+                ", waiting for approval",
+                format!("nothing to do until an admin approves it. {SKIP}"),
+            ),
+            Some(m) if !m.enabled => (
+                ", disabled by an admin",
+                "pushing it again does not enable it; only an admin can.".to_string(),
+            ),
+            Some(m) if !m.listed => (
+                ", unlisted",
+                "pushing it again does not list it; an admin can (yanuget admin relist)."
+                    .to_string(),
+            ),
+            _ => ("", format!("nothing to do. {SKIP}")),
+        };
+        return format!(
+            "{id} {normalized} is already in feed {feed} with exactly this content{state}; {rest}"
+        );
+    }
     let condition = match state {
         Some(m) if m.pending => " (waiting for approval)",
         Some(m) if !m.enabled => " (disabled by an admin)",
@@ -626,20 +722,50 @@ fn already_here(
         }
         _ => "overwriting is off (allow_overwrite = false)",
     };
+    // Second, and only where it works: a delete for good breaks every client
+    // that already has the old build cached under the same version. The
+    // admin's command is given whole, to copy (`P3-10`).
+    let delete = match delete {
+        DeleteForGood::No => String::new(),
+        DeleteForGood::PushKey => " If no client has it yet, delete it for good (nuget \
+             delete) and push again; a client that has it keeps the old build."
+            .to_string(),
+        DeleteForGood::Admin => {
+            let named = if implicit {
+                String::new()
+            } else {
+                format!(" --feed {feed}")
+            };
+            format!(
+                " If no client has it yet, an admin can delete it for good (yanuget \
+                 admin{named} delete {id} {normalized} --yes) and you push again; a client \
+                 that has it keeps the old build."
+            )
+        }
+    };
+    // In the words of the identical re-push above: "in feed dev".
+    let place = if implicit {
+        "this feed".to_string()
+    } else {
+        format!("feed {feed}")
+    };
     format!(
-        "{id} {normalized} already exists in this feed{condition}, and {rule}. {} Or \
-         delete it for good first.",
+        "{id} {normalized} already exists in {place}{condition}, and {rule}. {}{delete}",
         new_version_advice(version)
     )
 }
 
-/// "Push it as a new version", with an example of Chocolatey's package fix
-/// version (the software's version plus the date) when that applies.
+/// "Push it as a new version", with the next patch version as the example,
+/// and Chocolatey's package fix version (the software's version plus the
+/// date) as the alternative where that applies. Only the Chocolatey case gets
+/// the date: in a library's version it would be an odd thing to copy.
 fn new_version_advice(version: &NuGetVersion) -> String {
     let (major, minor, patch, revision) = version.core();
     if !version.is_prerelease() && revision == 0 {
         format!(
-            "Push it as a new version, such as {major}.{minor}.{patch}.{}.",
+            "Push it as a new version, such as {major}.{minor}.{} (for Chocolatey, \
+             a package fix version such as {major}.{minor}.{patch}.{}).",
+            patch.saturating_add(1),
             Timestamp::now().strftime("%Y%m%d")
         )
     } else {
@@ -809,7 +935,8 @@ mod tests {
             .await
             .unwrap();
 
-        let (_d2, temp2) = make_package(NUSPEC, false).await;
+        // A different build: the same one is refused differently (`P2-5`).
+        let (_d2, temp2) = make_package(NUSPEC, true).await;
         let s2 = summary_for(&temp2).await;
         let err = index_package(
             &storage,
@@ -832,6 +959,44 @@ mod tests {
         assert!(!temp2.exists());
     }
 
+    /// `P1-5`: deleting for good and pushing again is offered only where it
+    /// is possible, and not once another feed holds the version.
+    #[tokio::test]
+    async fn a_refused_push_offers_a_delete_only_where_it_works() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let storage = FilesystemStorage::new(store_dir.path()).await.unwrap();
+        let db = SqliteDatabase::in_memory().await.unwrap();
+        let admin = IndexOptions {
+            delete_for_good: DeleteForGood::Admin,
+            ..Default::default()
+        };
+        // `rebuilt` pushes a different build of the same version.
+        let push = |feed: &'static str, rebuilt: bool| {
+            let (storage, db, admin) = (&storage, &db, &admin);
+            async move {
+                let (dir, temp) = make_package(NUSPEC, rebuilt).await;
+                let s = summary_for(&temp).await;
+                let result = index_package(storage, db, feed, temp, s, admin).await;
+                drop(dir);
+                result
+            }
+        };
+        push(FEED, false).await.unwrap();
+        let Err(Error::VersionExists(why)) = push(FEED, true).await else {
+            panic!("the re-push was not refused");
+        };
+        assert!(why.contains("an admin can delete it for good"), "{why}");
+
+        // Another feed takes the same build: a delete here would leave its
+        // bytes in place and refuse new ones, so it is not offered.
+        push("other", false).await.unwrap();
+        let Err(Error::VersionExists(why)) = push(FEED, true).await else {
+            panic!("the re-push was not refused");
+        };
+        assert!(!why.contains("for good"), "{why}");
+        assert!(why.contains("Push it as a new version"), "{why}");
+    }
+
     #[test]
     fn a_refused_push_explains_the_state_and_the_way_out() {
         let v = NuGetVersion::parse("11.3.0").unwrap();
@@ -848,28 +1013,86 @@ mod tests {
             pinned: false,
         };
         let why = already_here(
+            FEED,
             "octave.install",
             &v,
             Some(&unlisted),
             OverwriteMode::Disabled,
+            DeleteForGood::No,
+            false,
         );
         assert!(
             why.starts_with("octave.install 11.3.0 already exists in this feed (unlisted"),
             "{why}"
         );
         assert!(why.contains("hard_delete_enabled is off"), "{why}");
-        // Chocolatey's package fix version: the software's version and a date.
+        // `P2-6`: the next patch version first; Chocolatey's package fix
+        // version (the software's version and a date) only as its own case.
         let today = Timestamp::now().strftime("%Y%m%d").to_string();
-        assert!(why.contains(&format!("such as 11.3.0.{today}")), "{why}");
+        assert!(why.contains("such as 11.3.1 (for Chocolatey,"), "{why}");
+        assert!(why.contains(&format!("such as 11.3.0.{today})")), "{why}");
         // Pre-releases and four-part versions get no fix-version example.
         for other in ["2.0.0-rc.1", "1.2.3.4"] {
             let v = NuGetVersion::parse(other).unwrap();
             assert_eq!(new_version_advice(&v), "Push it as a new version.");
         }
-        let pre_only = already_here("p", &v, None, OverwriteMode::PrereleaseOnly);
+        let pre_only = already_here(
+            FEED,
+            "p",
+            &v,
+            None,
+            OverwriteMode::PrereleaseOnly,
+            DeleteForGood::No,
+            false,
+        );
         assert!(
             pre_only.contains("only pre-release versions may be overwritten"),
             "{pre_only}"
+        );
+        // Deleting for good is offered only where the feed allows it, and
+        // with what it costs; the longest variant still fits a status line.
+        assert!(!why.contains("for good"), "{why}");
+        let by_admin = already_here(
+            "chocolatey-community",
+            "octave.install",
+            &v,
+            Some(&unlisted),
+            OverwriteMode::Disabled,
+            DeleteForGood::Admin,
+            false,
+        );
+        assert!(
+            by_admin.contains(
+                "an admin can delete it for good (yanuget admin --feed chocolatey-community \
+                 delete octave.install 11.3.0 --yes)"
+            ),
+            "{by_admin}"
+        );
+        assert!(by_admin.contains("keeps the old build"), "{by_admin}");
+        // `P3-10`: a named feed is named, as the identical re-push does.
+        assert!(
+            by_admin.starts_with(
+                "octave.install 11.3.0 already exists in feed chocolatey-community (unlisted"
+            ),
+            "{by_admin}"
+        );
+        assert!(
+            by_admin.len() <= crate::error::MAX_REASON,
+            "{} chars: {by_admin}",
+            by_admin.len()
+        );
+        let by_pusher = already_here(
+            FEED,
+            "p",
+            &v,
+            None,
+            OverwriteMode::Disabled,
+            DeleteForGood::PushKey,
+            false,
+        );
+        assert!(
+            by_pusher.contains("delete it for good (nuget delete)"),
+            "{by_pusher}"
         );
     }
 
@@ -1338,6 +1561,75 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Conflict(_)), "{err:?}");
         assert_eq!(err.status(), axum::http::StatusCode::CONFLICT);
+        // `P2-6`: no "conflict:" in front, and no feed named unless the
+        // caller says which may be.
+        let why = err.to_string();
+        assert!(
+            why.starts_with(
+                "Contoso.Utils 1.2.3 is already stored on this server with different content"
+            ),
+            "{why}"
+        );
+
+        // A feed anyone may read is named as the one holding it.
+        let nameable = IndexOptions {
+            nameable_feeds: vec!["dev".into()],
+            ..Default::default()
+        };
+        let err = push(&storage, &db, "stable", true, &nameable)
+            .await
+            .unwrap_err();
+        let why = err.to_string();
+        assert!(
+            why.contains("is already stored in feed dev with different content"),
+            "{why}"
+        );
+    }
+
+    /// `P2-5`: pushing again exactly what a feed holds (a CI job run twice)
+    /// is still a `409`, but one that says there is nothing to fix.
+    #[tokio::test]
+    async fn an_identical_re_push_says_there_is_nothing_to_do() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let storage = FilesystemStorage::new(store_dir.path()).await.unwrap();
+        let db = SqliteDatabase::in_memory().await.unwrap();
+        let (_d, temp) = make_package(NUSPEC, false).await;
+        let bytes = tokio::fs::read(&temp).await.unwrap();
+        let s = summary_for(&temp).await;
+        index_package(&storage, &db, FEED, temp, s, &IndexOptions::default())
+            .await
+            .unwrap();
+        let again = |bytes: Vec<u8>| {
+            let (storage, db) = (&storage, &db);
+            async move {
+                let dir = tempfile::tempdir().unwrap();
+                let temp = dir.path().join("again.nupkg");
+                tokio::fs::write(&temp, bytes).await.unwrap();
+                let s = summary_for(&temp).await;
+                index_package(storage, db, FEED, temp, s, &IndexOptions::default()).await
+            }
+        };
+        let Err(Error::VersionExists(why)) = again(bytes.clone()).await else {
+            panic!("the re-push was not refused");
+        };
+        assert!(
+            why.starts_with("Contoso.Utils 1.2.3 is already in feed default with exactly this content; nothing to do."),
+            "{why}"
+        );
+        assert!(why.contains("--skip-duplicate"), "{why}");
+        assert!(!why.contains("new version"), "{why}");
+
+        // Unlisted, a push does not bring it back, and says who can.
+        db.set_listed(FEED, "contoso.utils", &v123(), false)
+            .await
+            .unwrap();
+        let Err(Error::VersionExists(why)) = again(bytes).await else {
+            panic!("the re-push was not refused");
+        };
+        assert!(
+            why.contains("exactly this content, unlisted; pushing it again does not list it"),
+            "{why}"
+        );
     }
 
     // --- allow_overwrite = "pending-only" (INT-04) ---
@@ -1422,7 +1714,15 @@ mod tests {
 
         let err = push_gpl(&storage, &db, "intake", &opts).await.unwrap_err();
         assert!(matches!(err, Error::PolicyViolation(_)), "{err:?}");
-        assert!(err.to_string().contains("prod"), "{err}");
+        // `T3-4`: prod is named only where anyone may read it.
+        assert!(!err.to_string().contains("prod"), "{err}");
+        assert!(err.to_string().contains("in another feed"), "{err}");
+        let named = IndexOptions {
+            nameable_feeds: vec!["prod".into()],
+            ..opts.clone()
+        };
+        let err = push_gpl(&storage, &db, "intake", &named).await.unwrap_err();
+        assert!(err.to_string().contains("in feed 'prod'"), "{err}");
         let kept = db
             .get_package_data("contoso.utils", &v123())
             .await

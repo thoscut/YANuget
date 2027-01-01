@@ -102,6 +102,12 @@ jobs:
             echo "::error::CHANGELOG.md has no '## [$version]' section"
             exit 1
           fi
+          # The section may be prepared with the literal `YYYY-MM-DD`; the
+          # release notes must not go out with it.
+          if ! grep -qE "^## \[${version//./\\.}\] — [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md; then
+            echo "::error::the '## [$version]' heading in CHANGELOG.md has no date (— YYYY-MM-DD)"
+            exit 1
+          fi
           echo "releasing $TAG ($sha) from Cargo.toml version $version"
 
       # crates.io takes a version once. `yanuget-pkg` is versioned on its own,

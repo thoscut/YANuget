@@ -578,6 +578,7 @@ async fn attach_locked(
 
 /// Detach a file from a version, deleting its blob when nothing else uses it.
 /// Not from a version an approval holds, unless `guard` sets it aside.
+/// Returns the file's name as it was uploaded.
 ///
 /// In a task of its own, like [`attach`]: a client that disconnects must not
 /// stop it between the row and the blob. A blob left behind all the same (a
@@ -589,7 +590,7 @@ pub(crate) async fn detach(
     v: &NuGetVersion,
     name: &str,
     guard: ApprovalGuard,
-) -> Result<()> {
+) -> Result<String> {
     let state = state.clone();
     let (id, v, name) = (id.to_string(), v.clone(), name.to_string());
     detached(async move {
@@ -612,7 +613,7 @@ pub(crate) async fn detach(
                 tracing::warn!(sha256 = %file.sha256, error = %e, "could not delete the blob of a detached file");
             }
         }
-        Ok(())
+        Ok(file.name)
     })
     .await
 }
@@ -725,7 +726,7 @@ pub(super) async fn delete(
     let v = parse_version(&version)?;
     let guard = ApprovalGuard::for_request(&state, &headers);
     match detach(&state, &id, &v, &name, guard.clone()).await {
-        Ok(()) => Ok(StatusCode::NO_CONTENT.into_response()),
+        Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
         Err(e) => guard.refusal(e),
     }
 }

@@ -32,16 +32,17 @@ mod settings;
 mod stats;
 
 pub use admin::{
-    admin_dashboard_page, admin_package_page, admin_retention_page, AdminPackageExtras,
-    DashboardView, ReportView, RetentionNotice, RetentionView, TransferNotice, TransferOp,
-    VersionReport, CSRF_FIELD,
+    admin_dashboard_page, admin_package_page, admin_retention_page, ActionNotice,
+    AdminPackageExtras, DashboardView, ReportView, RetentionNotice, RetentionView, TransferNotice,
+    TransferOp, VersionOp, VersionReport, CSRF_FIELD,
 };
 pub use escape::escape_html;
 pub use gallery::{
-    feeds_index_page, gallery_page, tags_page, GalleryView, MAX_CLOUD_TAGS, MAX_PAGE_SIZE,
+    feeds_index_page, gallery_page, root_not_found_page, tags_page, GalleryView, MAX_CLOUD_TAGS,
+    MAX_PAGE_SIZE,
 };
 pub(in crate::web) use layout::FONT_URL;
-pub use layout::{error_page, CSP};
+pub use layout::{error_page, throttled_page, CSP};
 pub use package::{detail_page, Detail};
 pub use settings::settings_page;
 pub use stats::stats_page;
@@ -189,7 +190,9 @@ mod tests {
         // list without markers).
         let html = gallery_page(&urls, &page_of(&[]), &view("", 0, 20));
         assert!(
-            html.contains("<ol class=\"card steps\" role=\"list\"><li><h2>Add this feed</h2>"),
+            html.contains(
+                "<ol class=\"card steps\" role=\"list\"><li><h2>Start in a fresh folder</h2>"
+            ),
             "{html}"
         );
         assert!(STYLE.contains("counter-increment:step"));

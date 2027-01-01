@@ -6,7 +6,6 @@ rust-version = "1.94"
 description = "NuGet package handling shared by YANuget and its tools: versions and version ranges, .nuspec parsing, .nupkg reading."
 license = "MIT"
 repository = "https://github.com/thoscut/yanuget"
-homepage = "https://github.com/thoscut/yanuget"
 readme = "README.md"
 keywords = ["nuget", "nupkg", "nuspec", "semver"]
 categories = ["parser-implementations"]

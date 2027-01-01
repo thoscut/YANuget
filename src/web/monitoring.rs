@@ -210,7 +210,9 @@ async fn status(State(monitor): State<Arc<Monitor>>, headers: HeaderMap) -> Resp
     let feeds: Vec<serde_json::Value> = feeds.iter().map(feed_json).collect();
     let body = json!({
         "status": overall,
-        "version": env!("CARGO_PKG_VERSION"),
+        // With the commit when built from a checkout: what an operator
+        // quotes in a report, and behind the monitoring token when one is set.
+        "version": crate::VERSION,
         "uptime_seconds": monitor.started.elapsed().as_secs(),
         "database": if db_up { "ok" } else { "unavailable" },
         "feeds": feeds,
@@ -307,7 +309,7 @@ fn render_metrics(db_up: bool, uptime: u64, feeds: &[FeedReport<'_>]) -> String 
     let _ = writeln!(
         out,
         "yanuget_build_info{{version=\"{}\"}} 1",
-        escape_label(env!("CARGO_PKG_VERSION"))
+        escape_label(crate::VERSION)
     );
     let _ = writeln!(
         out,

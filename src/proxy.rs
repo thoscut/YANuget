@@ -31,6 +31,18 @@ pub const FORWARDED_HEADERS: [&str; 5] = [
     "forwarded",
 ];
 
+/// The forwarding headers whose silent loss changes what a deployment behind
+/// a proxy sees: the client address (rate limit, lockout) and the URLs built
+/// from the forwarded host and scheme.
+pub const PROXY_SET_HEADERS: [&str; 3] =
+    ["x-forwarded-for", "x-forwarded-proto", "x-forwarded-host"];
+
+/// A request extension: the request's peer sent one of
+/// [`PROXY_SET_HEADERS`], and it was dropped because `trusted_proxies` does
+/// not list the peer.
+#[derive(Debug, Clone, Copy)]
+pub struct ForwardingIgnored;
+
 /// Loopback, link-local and RFC1918/ULA ranges — where reverse proxies
 /// (sidecars, ingress controllers, a local nginx) actually live. This is the
 /// default trust set, expanded from the `private` keyword.

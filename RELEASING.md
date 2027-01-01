@@ -60,7 +60,10 @@ incompatibly at any version.
    the real `dotnet` client can still push and restore. The release workflow
    runs the whole CI workflow again against the tagged commit and publishes
    nothing unless it passes, so a red tag fails before anything goes out; this
-   check is so it does not fail there.
+   check is so it does not fail there. The macOS check is advisory
+   (`continue-on-error`), but a macOS job the hosted runner never picked up
+   may still mark the run red: re-run it. If that keeps happening on `main`,
+   move the macOS check to a weekly schedule.
 
 2. **Run the client check locally** if the release touches anything a NuGet
    client observes:
@@ -71,24 +74,38 @@ incompatibly at any version.
 
 3. **Update the changelog.** Rename `## [Unreleased]` to `## [X.Y.Z] — YYYY-MM-DD`,
    add a fresh empty `## [Unreleased]`, and update the two link definitions at
-   the bottom of the file.
+   the bottom of the file. This can be prepared in the branch before the
+   release date is known, with the literal `YYYY-MM-DD`: set the date in the
+   commit you tag. `guard` refuses a section whose heading has no date.
 
-   Then make sure the section opens with an **Upgrading:** paragraph: whether
+   Then make sure the section opens with an **Upgrading:** list: whether
    the schema changes (and so whether the previous release can still open the
    database), and everything under *Security*, *Changed* and *Fixed* that makes
    a working setup behave differently after the upgrade — a request refused
    that was admitted, a setting that now stops startup — with the setting
    that restores the old behaviour where there is one. Such changes are
    usually written up under *Security*, which is how 0.10.0's upgrade note
-   first left two of them out.
+   first left two of them out. Put `yanuget config check`, with the full
+   command for the systemd installation, first: it finds what the new
+   release refuses, and the rest of the list is what only a person can judge.
+   Bundle one-line changes that need no action, so the list stays at ten
+   points or fewer.
 
    Merge entries that a later fix in the same cycle superseded. The section
    becomes the release notes word for word, and two entries on one mechanism
    read as two rules, the first of which never shipped. Write each entry
-   against the previous release, not against the state in between. List the
-   breaking changes to the library API of `yanuget` and the changes to
-   `yanuget-pkg` too: `git diff vPREV -- src/ crates/yanuget-pkg/src` and
-   every `pub` item or trait method that it adds, removes or changes.
+   against the previous release, not against the state in between: for an
+   entry under *Fixed*, `git grep` the previous tag to see that the fault was
+   released at all. Leave out what is not part of the release, such as the
+   unreleased internalizer.
+
+   List only the **breaking** changes to the library API of `yanuget` and
+   `yanuget-pkg` (`git diff vPREV -- src/ crates/yanuget-pkg/src`): items
+   removed or renamed, changed signatures, new required trait methods, new
+   fields of structs a caller builds, new variants of enums a caller matches.
+   Additions that break nothing are not listed; they are in the diff. Listing
+   every new `pub` item made this block grow with each review until it was
+   the longest part of the section. Aim at 150 lines for the whole section.
 
 4. **Check what has already been released.**
 
@@ -134,12 +151,23 @@ incompatibly at any version.
    bring the *Known advisories* table in [SECURITY.md](SECURITY.md#known-advisories)
    and the changelog's *Security* section in line with what is left.
 
-7. **Bring `ROADMAP.md` up to the release.** In its *Open items* index, set
-   the date and move the server heading to *after X.Y.Z*; in the
-   [Target releases](ROADMAP.md#target-releases) table, mark the row
-   *Released YYYY-MM-DD* with its schema version; and replace what still says
-   *Unreleased* or *the next release* about work that ships now. Without
-   this step the index was a release behind after both 0.9.0 and 0.10.0.
+7. **Bring `ROADMAP.md` up to the release.** Its sections, in order:
+   - *Next release*: replace it with the next release's, or remove it when
+     none is planned yet.
+   - *Open items*: set the "As of" date and the latest release, and replace
+     what still says *Unreleased* or *the next release* about work that ships
+     now. Items targeted at this release that did not make it get a new
+     target.
+   - *Review of <date>*, the review in progress: it moves to
+     `reviews/<date>.md` when the review is over (all its rounds done, its
+     open findings indexed under *Open items*), whether or not its fixes are
+     released; add the file to the *Archive* list.
+   - [Target releases](ROADMAP.md#target-releases): mark the row *Released
+     YYYY-MM-DD* with its schema version; rows of older releases can go, the
+     changelog has them.
+
+   Without this step the index was a release behind after both 0.9.0 and
+   0.10.0.
 
 ## Tagging
 
@@ -148,6 +176,12 @@ git checkout main && git pull
 git tag -a v0.1.0 -m "YANuget 0.1.0"
 git push origin v0.1.0
 ```
+
+If a macOS target of `build` fails because the hosted runner was not
+acquired ("The job was not acquired by Runner of type hosted"), re-run the
+failed jobs of the same run (the run's page → *Re-run failed jobs*). Nothing
+is published before `build` has succeeded on all five targets, so a release
+stuck there has published nothing yet.
 
 To re-run a release by hand (Actions → Release → Run workflow), choose the tag
 itself under *Use workflow from*, and enter the same tag. The workflow refuses
@@ -193,11 +227,11 @@ the same one.
 
 The rendered documentation site is generated, so it is neither in the repository
 nor part of a crates.io package. A binary from `cargo install` therefore serves a
-placeholder at `/docs` that links to the online documentation; everything else is
-identical. The release binaries and the container image both ship the full
+placeholder at `/docs` that links to that version's Markdown sources on GitHub;
+everything else is identical. The release binaries and the container image both ship the full
 offline site.
 
-Until the first crates.io publish (see step 4 above), `cargo install yanuget`
+Until the first crates.io publish (step 4 of [One-time repository setup](#one-time-repository-setup)), `cargo install yanuget`
 finds nothing; the README and the deployment guide document installing from a
 tag instead:
 `cargo install --git https://github.com/thoscut/yanuget --tag vX.Y.Z --locked yanuget`.

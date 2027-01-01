@@ -114,6 +114,51 @@ pub(super) struct DashboardParams {
     take: Option<String>,
     #[serde(default)]
     page: Option<String>,
+    /// `delete`, with `id` and `v`, after the last version of a package
+    /// was deleted (see [`action_report_url`]).
+    #[serde(default)]
+    done: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    v: Option<String>,
+}
+
+impl DashboardParams {
+    /// The notice for a package whose last versions were just deleted.
+    /// Shown only while this feed holds none of them and has a tombstone for
+    /// each, which only a delete leaves: a crafted link cannot make the page
+    /// claim a delete that did not happen. The id and versions are checked
+    /// before they are echoed.
+    async fn deleted(&self, state: &AppState) -> Result<Option<ui::ActionNotice>> {
+        if self.done.as_deref() != Some(ui::VersionOp::Delete.as_str()) {
+            return Ok(None);
+        }
+        let (Some(id), Some(v)) = (self.id.as_deref(), self.v.as_deref()) else {
+            return Ok(None);
+        };
+        let Some(versions) = report_versions(v) else {
+            return Ok(None);
+        };
+        if check_id(id).is_err() {
+            return Ok(None);
+        }
+        for v in &versions {
+            if state.db.exists(state.feed(), id, v).await?
+                || !state.db.is_tombstoned(state.feed(), id, v).await?
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some(ui::ActionNotice {
+            op: ui::VersionOp::Delete,
+            id: id.to_string(),
+            versions: versions.iter().map(NuGetVersion::normalized).collect(),
+            unchanged: false,
+            already: Vec::new(),
+            file: None,
+        }))
+    }
 }
 
 pub(super) async fn admin_dashboard(
@@ -138,6 +183,7 @@ pub(super) async fn admin_dashboard(
         .db
         .admin_overview(state.feed(), filter, skip, take)
         .await?;
+    let notice = params.deleted(&state).await?;
     let urls = state.url_builder(&headers);
     Ok(Html(ui::admin_dashboard_page(
         &urls,
@@ -147,6 +193,8 @@ pub(super) async fn admin_dashboard(
             skip,
             take,
             default_take,
+            notice: notice.as_ref(),
+            moves: transfer_targets(&state, &headers).next().is_some(),
         },
     )))
 }
@@ -167,6 +215,30 @@ pub(super) struct AdminPackageQuery {
     pending: Option<String>,
     #[serde(default)]
     present: Option<String>,
+    /// Set when the action changed nothing (see [`action_report_url`]).
+    #[serde(default)]
+    same: Option<String>,
+    /// The file a detach removed.
+    #[serde(default)]
+    file: Option<String>,
+}
+
+/// The most versions a report URL may name. Each is looked up before the
+/// notice is shown, so a crafted link with thousands would cost as many
+/// queries on every view (`T3-7`); a longer list gets no notice, like any
+/// list that does not hold up.
+const MAX_REPORT_VERSIONS: usize = 500;
+
+/// The versions a report URL names: one, or a comma-separated list after a
+/// selection. Any that does not parse makes the whole list worthless.
+fn report_versions(v: &str) -> Option<Vec<NuGetVersion>> {
+    if v.split(',').nth(MAX_REPORT_VERSIONS).is_some() {
+        return None;
+    }
+    v.split(',')
+        .map(|v| NuGetVersion::parse(v).ok())
+        .collect::<Option<Vec<_>>>()
+        .filter(|vs| !vs.is_empty())
 }
 
 impl AdminPackageQuery {
@@ -190,6 +262,77 @@ impl AdminPackageQuery {
             added: lenient(self.added.as_deref()).unwrap_or(0),
             pending: lenient(self.pending.as_deref()).unwrap_or(0),
             present: lenient(self.present.as_deref()).unwrap_or(0),
+        })
+    }
+
+    /// The notice after an action on one or more versions, when the query
+    /// names them and each is in the state the action leaves it in: a stale
+    /// or hand-made link shows nothing rather than a claim the table
+    /// contradicts. After a detach the file must be gone from the version;
+    /// `files` is what the page shows attached. It is no proof the
+    /// action happened, only a claim the table bears out (`T2-5`).
+    fn action(
+        &self,
+        id: &str,
+        versions: &[crate::database::FeedVersion],
+        files: &[crate::database::PackageFile],
+    ) -> Option<ui::ActionNotice> {
+        let op = ui::VersionOp::parse(self.done.as_deref()?)?;
+        let named: Vec<String> = report_versions(self.v.as_deref()?)?
+            .iter()
+            .map(NuGetVersion::normalized)
+            .collect();
+        let file = match op {
+            ui::VersionOp::Detach => Some(self.file.clone()?),
+            _ => None,
+        };
+        for version in &named {
+            let fv = versions
+                .iter()
+                .find(|fv| &fv.package.normalized_version() == version);
+            let holds = match (op, fv) {
+                (ui::VersionOp::Delete, found) => found.is_none(),
+                (_, None) => false,
+                (ui::VersionOp::Approve, Some(fv)) => !fv.pending,
+                (ui::VersionOp::Enable, Some(fv)) => fv.package.enabled,
+                (ui::VersionOp::Disable, Some(fv)) => !fv.package.enabled,
+                (ui::VersionOp::Pin, Some(fv)) => fv.pinned,
+                (ui::VersionOp::Unpin, Some(fv)) => !fv.pinned,
+                (ui::VersionOp::Relist, Some(fv)) => fv.package.listed,
+                (ui::VersionOp::Detach, Some(_)) => !files.iter().any(|f| {
+                    &f.normalized_version == version
+                        && Some(f.name.to_lowercase()) == file.as_deref().map(str::to_lowercase)
+                }),
+            };
+            if !holds {
+                return None;
+            }
+        }
+        // `same=1` says none changed; a list names those that did not, and
+        // only those named among the versions count.
+        let (unchanged, already) = match self.same.as_deref() {
+            None => (false, Vec::new()),
+            Some("1") => (true, Vec::new()),
+            Some(list) => {
+                let listed: Vec<String> = report_versions(list)?
+                    .iter()
+                    .map(NuGetVersion::normalized)
+                    .collect();
+                let already: Vec<String> = named
+                    .iter()
+                    .filter(|v| listed.contains(v))
+                    .cloned()
+                    .collect();
+                (already.len() == named.len(), already)
+            }
+        };
+        Some(ui::ActionNotice {
+            op,
+            id: id.to_string(),
+            versions: named,
+            unchanged,
+            already: if unchanged { Vec::new() } else { already },
+            file,
         })
     }
 }
@@ -249,6 +392,7 @@ pub(super) async fn admin_package(
             promote_target: state.feed.promotes_to.as_deref(),
             in_target: &in_target,
             notice: q.notice(&state, &id).as_ref(),
+            action: q.action(display_id, &versions, &files).as_ref(),
             transfer_targets: &targets,
             retention_plan: &plan,
             files_enabled: state.config.files.enabled,
@@ -347,7 +491,14 @@ pub(super) async fn admin_file_delete(
     // here counts as a failed guess, as it does at the file endpoints.
     let guard = hosted::ApprovalGuard::for_request(&state, &headers);
     match hosted::detach(&state, &id, &v, &name, guard.clone()).await {
-        Ok(()) => Ok(Redirect::to(&admin_package_url(&state.feed.prefix, &id)).into_response()),
+        Ok(name) => Ok(Redirect::to(&action_report_url(
+            &admin_package_url(&state.feed.prefix, &id),
+            &Report {
+                file: Some(&name),
+                ..Report::new(ui::VersionOp::Detach, std::slice::from_ref(&v))
+            },
+        ))
+        .into_response()),
         Err(e) => guard.refusal(e),
     }
 }
@@ -528,6 +679,7 @@ fn transfer_report_url(
         url.push_str("&v=");
         url.push_str(&utf8_percent_encode(&v.normalized(), KEEP).to_string());
     }
+    url.push_str(DONE_FRAGMENT);
     url
 }
 
@@ -539,6 +691,7 @@ enum BulkOp {
     Approve,
     Pin,
     Unpin,
+    Relist,
     Delete,
     Copy,
     Move,
@@ -552,10 +705,26 @@ impl BulkOp {
             "approve" => Self::Approve,
             "pin" => Self::Pin,
             "unpin" => Self::Unpin,
+            "relist" => Self::Relist,
             "delete" => Self::Delete,
             "copy" => Self::Copy,
             "move" => Self::Move,
             _ => return None,
+        })
+    }
+
+    /// The action on each version, as its notice names it; a copy or move
+    /// has a notice of its own.
+    fn version_op(self) -> Option<ui::VersionOp> {
+        Some(match self {
+            Self::Enable => ui::VersionOp::Enable,
+            Self::Disable => ui::VersionOp::Disable,
+            Self::Approve => ui::VersionOp::Approve,
+            Self::Pin => ui::VersionOp::Pin,
+            Self::Unpin => ui::VersionOp::Unpin,
+            Self::Relist => ui::VersionOp::Relist,
+            Self::Delete => ui::VersionOp::Delete,
+            Self::Copy | Self::Move => return None,
         })
     }
 }
@@ -565,7 +734,9 @@ impl BulkOp {
 ///
 /// Every version is checked before anything changes, so a typo'd version or
 /// a target that refuses the package leaves the feed as it was rather than
-/// half done, and flag changes are applied in one transaction. Nothing selected sends the admin back to the page unchanged.
+/// half done, and flag changes are applied in one transaction. Nothing
+/// selected sends the admin back to the page unchanged. Otherwise the page
+/// the action leads back to says what it did.
 pub(super) async fn admin_bulk(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -596,6 +767,13 @@ pub(super) async fn admin_bulk(
             return Err(Error::PackageNotFound);
         }
     }
+    // The id as published, for the notice on the dashboard after the last
+    // version went; the path has it lower-cased.
+    let published = state
+        .db
+        .get_package_data(&id, &versions[0])
+        .await?
+        .map_or_else(|| id.clone(), |p| p.id);
 
     // Flag changes go through in one transaction, so a database error part
     // way leaves every version as it was. Deletes and transfers also move
@@ -607,6 +785,9 @@ pub(super) async fn admin_bulk(
         BulkOp::Approve => Some(MembershipChange::Approve),
         BulkOp::Pin => Some(MembershipChange::Pinned(true)),
         BulkOp::Unpin => Some(MembershipChange::Pinned(false)),
+        // Set by hand, as a row's List again does: a mirror then leaves the
+        // listing as it is.
+        BulkOp::Relist => Some(MembershipChange::Listed(true)),
         BulkOp::Delete | BulkOp::Copy | BulkOp::Move => None,
     };
     // An approval takes each version's lock, in a fixed order, so it never
@@ -622,16 +803,44 @@ pub(super) async fn admin_bulk(
         }
         check_shown_builds(&state, &body, &id, &versions).await?;
     }
+    // `D3-3`: the versions that already are what the action makes them are
+    // left alone and named as such, as the one-version actions do: a notice
+    // once said "Enabled 2 versions …: clients can download them again" of
+    // two that never were disabled. Leaving them alone also keeps a listed
+    // version's listing for a mirror to follow (`T2-11`).
+    let mut already = Vec::new();
     if let Some(change) = flag {
-        state
-            .db
-            .update_memberships(state.feed(), &id, &versions, change)
-            .await?;
+        let mut changing = Vec::with_capacity(versions.len());
+        for v in &versions {
+            let m = membership(&state, &id, v).await?;
+            let same = match change {
+                MembershipChange::Enabled(on) => m.enabled == on,
+                MembershipChange::Approve => !m.pending,
+                MembershipChange::Pinned(on) => m.pinned == on,
+                MembershipChange::Listed(on) => m.listed == on,
+            };
+            if same {
+                already.push(v.clone());
+            } else {
+                changing.push(v.clone());
+            }
+        }
+        if !changing.is_empty() {
+            state
+                .db
+                .update_memberships(state.feed(), &id, &changing, change)
+                .await?;
+        }
     }
     drop(_guards);
 
     match op {
-        BulkOp::Enable | BulkOp::Disable | BulkOp::Approve | BulkOp::Pin | BulkOp::Unpin => {}
+        BulkOp::Enable
+        | BulkOp::Disable
+        | BulkOp::Approve
+        | BulkOp::Pin
+        | BulkOp::Unpin
+        | BulkOp::Relist => {}
         BulkOp::Delete => {
             // Detached, like a push: a client that disconnects must not stop
             // a purge between the membership and its tombstone.
@@ -730,8 +939,30 @@ pub(super) async fn admin_bulk(
         .await?
         .is_empty()
     {
-        return Ok(Redirect::to(&format!("{}/admin", state.feed.prefix)).into_response());
+        let dashboard = format!("{}/admin", state.feed.prefix);
+        let url = match op {
+            BulkOp::Delete => action_report_url(
+                &dashboard,
+                &Report {
+                    id: Some(&published),
+                    ..Report::new(ui::VersionOp::Delete, &versions)
+                },
+            ),
+            _ => dashboard,
+        };
+        return Ok(Redirect::to(&url).into_response());
     }
+    let report = report.or_else(|| {
+        op.version_op().map(|op| {
+            action_report_url(
+                &admin_package_url(&state.feed.prefix, &id),
+                &Report {
+                    already: &already,
+                    ..Report::new(op, &versions)
+                },
+            )
+        })
+    });
     Ok(match report {
         Some(url) => Redirect::to(&url).into_response(),
         None => back,
@@ -767,10 +998,149 @@ async fn admin_set_enabled(
     check_id(id)?;
     require_admin_action(state, headers, body)?;
     let v = parse_version(version)?;
+    let before = membership(state, id, &v).await?;
     if !state.db.set_enabled(state.feed(), id, &v, enabled).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, id)).into_response())
+    let op = if enabled {
+        ui::VersionOp::Enable
+    } else {
+        ui::VersionOp::Disable
+    };
+    Ok(action_done(state, id, op, &v, before.enabled == enabled))
+}
+
+/// The version's membership in this feed, before an action changes it.
+async fn membership(state: &AppState, id: &str, v: &NuGetVersion) -> Result<Membership> {
+    state
+        .db
+        .get_membership(state.feed(), id, v)
+        .await?
+        .ok_or(Error::PackageNotFound)
+}
+
+/// Back to the package page after an action on one version, saying what it
+/// did — or, with `unchanged`, that the version already was that, which
+/// `yanuget admin` reports too rather than claiming a change.
+fn action_done(
+    state: &AppState,
+    id: &str,
+    op: ui::VersionOp,
+    v: &NuGetVersion,
+    unchanged: bool,
+) -> Response {
+    Redirect::to(&action_report_url(
+        &admin_package_url(&state.feed.prefix, id),
+        &Report {
+            unchanged,
+            ..Report::new(op, std::slice::from_ref(v))
+        },
+    ))
+    .into_response()
+}
+
+/// What [`action_report_url`] puts in the query.
+struct Report<'a> {
+    op: ui::VersionOp,
+    versions: &'a [NuGetVersion],
+    /// The id, for the dashboard; the package page has it in its path.
+    id: Option<&'a str>,
+    /// The action changed nothing.
+    unchanged: bool,
+    /// After a selection, the versions that already were in the state the
+    /// action leaves them in; all of them is [`Self::unchanged`].
+    already: &'a [NuGetVersion],
+    /// The file a detach removed.
+    file: Option<&'a str>,
+}
+
+impl<'a> Report<'a> {
+    fn new(op: ui::VersionOp, versions: &'a [NuGetVersion]) -> Self {
+        Self {
+            op,
+            versions,
+            id: None,
+            unchanged: false,
+            already: &[],
+            file: None,
+        }
+    }
+}
+
+/// The fragment every report URL ends in: the notice's `id`, which the page
+/// script moves the focus to, so a screen reader reads it out.
+const DONE_FRAGMENT: &str = "#done";
+
+/// `page` with the query that names an action on one or more versions: what
+/// the package page ([`AdminPackageQuery::action`]) and the dashboard
+/// ([`DashboardParams::deleted`]) read back.
+fn action_report_url(page: &str, report: &Report) -> String {
+    use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+    // Ids, normalized versions and file names stay readable in the address
+    // bar, and a list of versions keeps its commas.
+    const KEEP: &percent_encoding::AsciiSet = &NON_ALPHANUMERIC
+        .remove(b'.')
+        .remove(b'-')
+        .remove(b'_')
+        .remove(b',');
+    let versions: Vec<String> = report
+        .versions
+        .iter()
+        .map(NuGetVersion::normalized)
+        .collect();
+    let mut url = format!(
+        "{page}?done={}&v={}",
+        report.op.as_str(),
+        utf8_percent_encode(&versions.join(","), KEEP)
+    );
+    if let Some(id) = report.id {
+        url.push_str("&id=");
+        url.push_str(&utf8_percent_encode(id, KEEP).to_string());
+    }
+    if let Some(file) = report.file {
+        url.push_str("&file=");
+        url.push_str(&utf8_percent_encode(file, KEEP).to_string());
+    }
+    // `same=1`: none changed; `same=` with versions: those did not.
+    if report.unchanged || (!report.already.is_empty() && report.already.len() == versions.len()) {
+        url.push_str("&same=1");
+    } else if !report.already.is_empty() {
+        let already: Vec<String> = report
+            .already
+            .iter()
+            .map(NuGetVersion::normalized)
+            .collect();
+        url.push_str("&same=");
+        url.push_str(&utf8_percent_encode(&already.join(","), KEEP).to_string());
+    }
+    url.push_str(DONE_FRAGMENT);
+    url
+}
+
+pub(super) async fn admin_relist(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((id, version)): Path<(String, String)>,
+    body: String,
+) -> Result<Response> {
+    check_id(&id)?;
+    require_admin_action(&state, &headers, &body)?;
+    let v = parse_version(&version)?;
+    let before = membership(&state, &id, &v).await?;
+    // Set by hand, as the push key's relist does: a mirror then leaves the
+    // listing as it is rather than following its upstream. A version that
+    // is listed already is left alone, so "nothing changed" holds: marking
+    // it would stop a mirror from following its upstream's listing (`T2-11`).
+    if !before.listed && !state.db.set_listed(state.feed(), &id, &v, true).await? {
+        return Err(Error::PackageNotFound);
+    }
+    Ok(action_done(
+        &state,
+        &id,
+        ui::VersionOp::Relist,
+        &v,
+        before.listed,
+    ))
 }
 
 pub(super) async fn admin_approve(
@@ -786,10 +1156,37 @@ pub(super) async fn admin_approve(
     // a push replacing the build.
     let _guard = crate::locks::lock_version(&id, &v.normalized()).await;
     check_shown_builds(&state, &body, &id, std::slice::from_ref(&v)).await?;
+    let before = membership(&state, &id, &v).await?;
     if !state.db.approve_membership(state.feed(), &id, &v).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, &id)).into_response())
+    let mut url = action_report_url(
+        &admin_package_url(&state.feed.prefix, id.as_str()),
+        &Report {
+            unchanged: !before.pending,
+            ..Report::new(ui::VersionOp::Approve, std::slice::from_ref(&v))
+        },
+    );
+    // The `gate` parameters go into the query, ahead of the fragment.
+    url.truncate(url.len() - DONE_FRAGMENT.len());
+    // `P2-7`: "already approved" in a feed that approves nothing reads as if
+    // someone had; most likely the wrong feed was named. Say so, and which
+    // feed was probably meant when exactly one other requires approval.
+    // That feed may be read-gated: unlike a push refusal (`P2-6`, `T3-4`)
+    // this is said only to the feed's admin, never to a pusher.
+    if !before.pending && !state.feed.requires_approval {
+        url.push_str("&gate=none");
+        let mut gated = state
+            .feeds
+            .iter()
+            .filter(|f| f.requires_approval && f.name != state.feed.name);
+        if let (Some(only), None) = (gated.next(), gated.next()) {
+            url.push_str("&gated=");
+            url.push_str(&only.name);
+        }
+    }
+    url.push_str(DONE_FRAGMENT);
+    Ok(Redirect::to(&url).into_response())
 }
 
 /// Refuse to approve a version whose build is not the one the page showed.
@@ -857,9 +1254,16 @@ pub(super) async fn admin_promote(
     check_id(&id)?;
     require_admin_action(&state, &headers, &body)?;
     let Some(target) = &state.feed.promotes_to else {
-        return Err(Error::BadRequest(
-            "this feed has no promotion target".into(),
-        ));
+        // `D3-9`: what is missing, and where it is set.
+        let feed = if state.feed.prefix.is_empty() {
+            "this feed".to_string()
+        } else {
+            format!("feed {}", state.feed.name)
+        };
+        return Err(Error::BadRequest(format!(
+            "{feed} has no promotes_to feed, so there is nothing to promote to; set \
+             promotes_to in its [[feeds]] entry (see /docs/feeds/#release-rings)"
+        )));
     };
     let v = parse_version(&version)?;
     // The target must be a known feed; the copy clears its policy and gate.
@@ -893,6 +1297,12 @@ pub(super) async fn admin_delete(
     check_id(&id)?;
     require_admin_action(&state, &headers, &body)?;
     let v = parse_version(&version)?;
+    // The id as published, for the notice; the path has it lower-cased.
+    let published = state
+        .db
+        .get_package_data(&id, &v)
+        .await?
+        .map_or_else(|| id.clone(), |p| p.id);
     // Detached, like a push: a client that disconnects must not stop the
     // purge between the membership and its tombstone.
     let purging = state.clone();
@@ -913,12 +1323,22 @@ pub(super) async fn admin_delete(
     }
     // Back to the package page if other versions remain, else the dashboard.
     let remaining = state.db.find_all_versions(state.feed(), &id).await?;
-    let target = if remaining.is_empty() {
-        format!("{}/admin", state.feed.prefix)
+    let (page, named) = if remaining.is_empty() {
+        (
+            format!("{}/admin", state.feed.prefix),
+            Some(published.as_str()),
+        )
     } else {
-        admin_package_url(&state.feed.prefix, &id)
+        (admin_package_url(&state.feed.prefix, &id), None)
     };
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&action_report_url(
+        &page,
+        &Report {
+            id: named,
+            ..Report::new(ui::VersionOp::Delete, std::slice::from_ref(&v))
+        },
+    ))
+    .into_response())
 }
 
 pub(super) async fn admin_pin(
@@ -950,10 +1370,16 @@ async fn admin_set_pinned(
     check_id(id)?;
     require_admin_action(state, headers, body)?;
     let v = parse_version(version)?;
+    let before = membership(state, id, &v).await?;
     if !state.db.set_pinned(state.feed(), id, &v, pinned).await? {
         return Err(Error::PackageNotFound);
     }
-    Ok(Redirect::to(&admin_package_url(&state.feed.prefix, id)).into_response())
+    let op = if pinned {
+        ui::VersionOp::Pin
+    } else {
+        ui::VersionOp::Unpin
+    };
+    Ok(action_done(state, id, op, &v, before.pinned == pinned))
 }
 
 /// What the retention page reports after a cleanup it was asked for: numbers
@@ -1012,6 +1438,8 @@ pub(super) async fn admin_retention(
             rules,
             last: state.feed.cleanup.last(),
             running: state.feed.cleanup.is_running(),
+            next_run: state.feed.cleanup.next(),
+            now: jiff::Timestamp::now(),
             preview: preview.as_ref(),
             csrf_token: &state.feed.admin.csrf_token().unwrap_or_default(),
             notice,
@@ -1062,9 +1490,30 @@ pub(super) async fn admin_retention_run(
             )
         }
     };
-    Ok(Redirect::to(&target).into_response())
+    Ok(Redirect::to(&format!("{target}{DONE_FRAGMENT}")).into_response())
 }
 
 fn admin_package_url(prefix: &str, id: &str) -> String {
     format!("{prefix}/admin/packages/{}", id.to_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_names_a_bounded_number_of_versions() {
+        let list = |n: usize| {
+            (0..n)
+                .map(|i| format!("1.0.{i}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        assert_eq!(
+            report_versions(&list(MAX_REPORT_VERSIONS)).map(|v| v.len()),
+            Some(MAX_REPORT_VERSIONS)
+        );
+        assert!(report_versions(&list(MAX_REPORT_VERSIONS + 1)).is_none());
+        assert!(report_versions("1.0.0,nope").is_none());
+    }
 }

@@ -24,6 +24,7 @@ struct TestServer {
     client: reqwest::Client,
     shutdown: tokio::sync::oneshot::Sender<()>,
     serving: tokio::task::JoinHandle<()>,
+    db: Arc<SqliteDatabase>,
     _dir: tempfile::TempDir,
 }
 
@@ -33,17 +34,20 @@ impl TestServer {
     }
 
     /// Shut the server down and wait until it has, as an operator stops the
-    /// service before an offline command.
+    /// service before an offline command: the database is closed too, so
+    /// no pooled connection checkpoints into a file the test replaces next.
     async fn stop(self) {
         let Self {
             client,
             shutdown,
             serving,
+            db,
             ..
         } = self;
         drop(client);
         let _ = shutdown.send(());
         serving.await.unwrap();
+        db.close().await;
     }
 }
 
@@ -115,6 +119,7 @@ async fn spawn_feeds(customize: impl FnOnce(&mut Config)) -> TestServer {
             .unwrap(),
         shutdown,
         serving,
+        db,
         _dir: dir,
     }
 }
@@ -403,8 +408,19 @@ async fn a_renamed_feed_gets_its_versions_back() {
     let free = silent_port().await;
     let check = yanuget(&path, &["new"], free, &["config", "check"]).await;
     assert!(check.status.success(), "{}", text(&check));
+    // "ok", with the count of what it warned about (`P2-2`).
+    let warned = text(&check)
+        .lines()
+        .filter(|l| l.starts_with("warning: "))
+        .count();
+    assert!(warned > 1, "{}", text(&check));
     assert!(
-        text(&check).contains("warning: feed \"old\" is not configured"),
+        text(&check).contains(&format!("configuration ok, with {warned} warnings")),
+        "{}",
+        text(&check)
+    );
+    assert!(
+        text(&check).contains("warning: feed old is not configured"),
         "{}",
         text(&check)
     );
@@ -698,7 +714,7 @@ async fn a_running_server_holds_the_data_lock() {
         &path,
         &["old", "other"],
         free,
-        &["restore", &source, "--force"],
+        &["restore", &source, "--force", "--yes"],
     )
     .await;
     assert!(!restore.status.success());
@@ -790,8 +806,35 @@ async fn restore_stops_while_the_data_lock_is_held() {
     );
     untouched.stop().await;
 
-    // With the lock free, the same command goes through.
-    let restored = yanuget(&path, &["kept"], free, &args).await;
+    // With the lock free, it names what the backup does not have, and
+    // without a terminal to ask on it goes no further than that.
+    let asked = yanuget(&path, &["kept"], free, &args).await;
+    assert!(!asked.status.success(), "{}", text(&asked));
+    let said = text(&asked);
+    assert!(
+        said.contains(
+            "The data directory holds 2 package versions; 1 is not in the backup and will be lost:"
+        ),
+        "{said}"
+    );
+    assert!(said.contains("  Backed.Up 2.0.0 (kept)\n"), "{said}");
+    assert!(said.contains("The backup is from "), "{said}");
+    assert!(said.contains("--yes"), "{said}");
+    assert!(!said.contains("1.0.0 (kept)"), "{said}");
+    let still = spawn_feeds(|c| {
+        c.data_dir = path.clone();
+        c.feeds = vec![feed("kept")];
+    })
+    .await;
+    assert_eq!(
+        offered(&still, "/kept", "backed.up").await,
+        ["1.0.0", "2.0.0"]
+    );
+    still.stop().await;
+
+    // With --yes, the same command goes through.
+    let confirmed = ["restore", source.as_str(), "--force", "--yes"];
+    let restored = yanuget(&path, &["kept"], free, &confirmed).await;
     assert!(restored.status.success(), "{}", text(&restored));
     let after = spawn_feeds(|c| {
         c.data_dir = path.clone();
@@ -799,6 +842,88 @@ async fn restore_stops_while_the_data_lock_is_held() {
     })
     .await;
     assert_eq!(offered(&after, "/kept", "backed.up").await, ["1.0.0"]);
+}
+
+/// `T2-1`: a damaged or empty database is what a backup is restored over.
+/// `restore --force` says it cannot list what it holds, and replaces it.
+#[tokio::test]
+async fn restore_replaces_a_database_it_cannot_read() {
+    let data = tempfile::tempdir().unwrap();
+    let path = data.path().to_path_buf();
+    let server = spawn_feeds(|c| {
+        c.data_dir = path.clone();
+        c.feeds = vec![feed("kept")];
+    })
+    .await;
+    assert_eq!(
+        push(&server, "/kept", build_nupkg("Backed.Up", "1.0.0", b"b")).await,
+        reqwest::StatusCode::CREATED
+    );
+    let backup = tempfile::tempdir().unwrap();
+    let mut config = Config {
+        data_dir: path.clone(),
+        ..Config::default()
+    };
+    config.feeds = vec![feed("kept")];
+    yanuget::backup::backup(
+        &config,
+        backup.path(),
+        indicatif::ProgressDrawTarget::hidden(),
+    )
+    .await
+    .unwrap();
+    server.stop().await;
+
+    let free = silent_port().await;
+    let source = backup.path().to_string_lossy().into_owned();
+    let db = path.join("yanuget.db");
+    let garbage: Vec<u8> = (0..4096u32).map(|i| (i * 7919 % 251) as u8).collect();
+    for (what, bytes) in [("garbage", garbage), ("empty", Vec::new())] {
+        std::fs::write(&db, &bytes).unwrap();
+        for sidecar in ["yanuget.db-wal", "yanuget.db-shm"] {
+            let _ = std::fs::remove_file(path.join(sidecar));
+        }
+        // Asked first, like any restore over data.
+        let asked = yanuget(&path, &["kept"], free, &["restore", &source, "--force"]).await;
+        assert!(!asked.status.success(), "{what}: {}", text(&asked));
+        let said = text(&asked);
+        // `T3-5`: the cause once, without SQLite's chain around it.
+        let cause = match what {
+            "garbage" => "(file is not a database);",
+            _ => "(no such table: feed_packages);",
+        };
+        assert!(
+            said.contains(&format!("The live database could not be read {cause}")),
+            "{what}: {said}"
+        );
+        assert!(said.contains("--yes"), "{what}: {said}");
+        assert_eq!(std::fs::read(&db).unwrap(), bytes, "{what}: untouched");
+
+        let restored = yanuget(
+            &path,
+            &["kept"],
+            free,
+            &["restore", &source, "--force", "--yes"],
+        )
+        .await;
+        assert!(restored.status.success(), "{what}: {}", text(&restored));
+        assert!(
+            text(&restored).contains("(1 package version, "),
+            "{what}: {}",
+            text(&restored)
+        );
+        let after = spawn_feeds(|c| {
+            c.data_dir = path.clone();
+            c.feeds = vec![feed("kept")];
+        })
+        .await;
+        assert_eq!(
+            offered(&after, "/kept", "backed.up").await,
+            ["1.0.0"],
+            "{what}"
+        );
+        after.stop().await;
+    }
 }
 
 /// The other direction: while an offline command holds the lock, a server

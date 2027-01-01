@@ -346,6 +346,9 @@ impl MirrorTarget<'_> {
             // A mirrored version is never overwritten.
             other_license_policies: Vec::new(),
             unlisted: listing.and_then(|l| l.get(&normalized)) == Some(&false),
+            delete_for_good: crate::indexing::DeleteForGood::No,
+            // Advice for a person pushing by hand.
+            nameable_feeds: Vec::new(),
         };
         match indexing::index_package(self.storage, self.db, feed, temp_path, summary, &opts).await
         {
