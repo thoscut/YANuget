@@ -38,7 +38,9 @@ async fn gallery_lists_and_details_packages() {
     let body = detail.text().await.unwrap();
     // Each flag sits on one line with its value (`.nw`); the text is unchanged.
     assert!(
-        body.contains("choco install Web.Ui.Pkg <span class=\"nw\">--version 1.2.3</span>"),
+        body.contains(
+            "choco install Web.<wbr>Ui.<wbr>Pkg <span class=\"nw\">--version 1.2.3</span>"
+        ),
         "{body}"
     );
     assert!(body.contains("Newtonsoft.Json")); // dependency rendered
@@ -137,7 +139,10 @@ async fn admin_selection_disables_then_deletes_a_whole_package() {
     )
     .await;
     assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
-    assert_eq!(resp.headers()["location"], "/admin");
+    assert_eq!(
+        resp.headers()["location"],
+        "/admin?done=delete&v=1.0.0,2.0.0&id=Bulk.Pkg#done"
+    );
     let gone = server
         .client
         .get(server.url("/admin/packages/bulk.pkg"))
@@ -157,6 +162,249 @@ async fn admin_selection_disables_then_deletes_a_whole_package() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
+}
+
+/// `D2-4`: the selection form says what it did, like a row's buttons, and
+/// lists unlisted versions again.
+#[tokio::test]
+async fn the_selection_form_says_what_it_did_and_lists_again() {
+    let server = spawn_admin().await;
+    for v in ["1.0.0", "2.0.0", "3.0.0"] {
+        push_multipart(&server, API_KEY, build_nupkg("Many.Pkg", v, b"m")).await;
+    }
+    let location = |resp: &reqwest::Response| {
+        assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+        resp.headers()["location"].to_str().unwrap().to_string()
+    };
+    let pin = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=pin&v=1.0.0&v=2.0").await;
+    let to = location(&pin);
+    assert_eq!(to, "/admin/packages/many.pkg?done=pin&v=1.0.0,2.0.0#done");
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            ">Pinned 2 versions of Many.Pkg (1.0.0, 2.0.0): retention never deletes them.</p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Pinned 2 versions \u{2014} Admin \u{2014} Many.Pkg</title>"),
+        "{page}"
+    );
+    // A claim the table contradicts for any of them shows nothing.
+    let page = admin_html(&server, "/admin/packages/many.pkg?done=pin&v=1.0.0,3.0.0").await;
+    assert!(!page.contains("Pinned 2"), "{page}");
+
+    // `D3-3`: a selection counts only what it changed, and names the rest.
+    let pin = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=pin&v=2.0.0&v=3.0.0").await;
+    let to = location(&pin);
+    assert_eq!(
+        to,
+        "/admin/packages/many.pkg?done=pin&v=2.0.0,3.0.0&same=2.0.0#done"
+    );
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            ">Pinned 1 of 2 versions of Many.Pkg (3.0.0): retention never deletes it. 2.0.0 was \
+             already pinned.</p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Pinned 3.0.0 \u{2014} Admin"),
+        "{page}"
+    );
+    let enable = admin_bulk(
+        &server,
+        "",
+        "many.pkg",
+        ADMIN_KEY,
+        "op=enable&v=1.0.0&v=2.0.0",
+    )
+    .await;
+    let to = location(&enable);
+    assert_eq!(
+        to,
+        "/admin/packages/many.pkg?done=enable&v=1.0.0,2.0.0&same=1#done"
+    );
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            ">2 versions of Many.Pkg (1.0.0, 2.0.0) were already enabled; nothing changed.</p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Nothing changed \u{2014} Admin"),
+        "{page}"
+    );
+    let unpin = admin_bulk(&server, "", "many.pkg", ADMIN_KEY, "op=unpin&v=3.0.0").await;
+    location(&unpin);
+
+    // Two versions unlisted by a client, listed again in one go.
+    for v in ["2.0.0", "3.0.0"] {
+        let unlist = server
+            .client
+            .delete(server.url(&format!("/api/v2/package/Many.Pkg/{v}")))
+            .header("X-NuGet-ApiKey", API_KEY)
+            .send()
+            .await
+            .unwrap();
+        assert!(unlist.status().is_success(), "{}", unlist.status());
+    }
+    let page = admin_html(&server, "/admin/packages/many.pkg").await;
+    assert!(
+        page.contains("<button type=\"submit\" name=\"op\" value=\"relist\">List again</button>"),
+        "{page}"
+    );
+    let relist = admin_bulk(
+        &server,
+        "",
+        "many.pkg",
+        ADMIN_KEY,
+        "op=relist&v=2.0.0&v=3.0.0",
+    )
+    .await;
+    let page = admin_html(&server, &location(&relist)).await;
+    assert!(
+        page.contains("Listed 2 versions of Many.Pkg (2.0.0, 3.0.0) again"),
+        "{page}"
+    );
+    assert!(!page.contains("/relist\""), "{page}");
+
+    // Deleting the lot names them on the dashboard, with the id as published.
+    let delete = admin_bulk(
+        &server,
+        "",
+        "many.pkg",
+        ADMIN_KEY,
+        "op=delete&v=1.0.0&v=2.0.0&v=3.0.0",
+    )
+    .await;
+    let to = location(&delete);
+    assert_eq!(
+        to,
+        "/admin?done=delete&v=1.0.0,2.0.0,3.0.0&id=Many.Pkg#done"
+    );
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(">Deleted 3 versions of Many.Pkg (1.0.0, 2.0.0, 3.0.0) from this feed.</p>"),
+        "{page}"
+    );
+}
+
+/// The admin page as the admin sees it at `path`.
+async fn admin_html(server: &TestServer, path: &str) -> String {
+    let resp = server
+        .client
+        .get(server.url(path))
+        .basic_auth("admin", Some(ADMIN_KEY))
+        .send()
+        .await
+        .unwrap();
+    assert!(resp.status().is_success(), "{path}: {}", resp.status());
+    resp.text().await.unwrap()
+}
+
+/// `D1-3`, `D1-4`: each action on a version says what it did where it leads
+/// back to, or that nothing changed; an unlisted version can be listed again
+/// from the admin area; and a delete of the last version is named on the
+/// dashboard.
+#[tokio::test]
+async fn admin_actions_say_what_they_did() {
+    let server = spawn_admin().await;
+    for v in ["1.0.0", "2.0.0"] {
+        push_multipart(&server, API_KEY, build_nupkg("Notice.Pkg", v, b"n")).await;
+    }
+    let act = |path: &'static str| admin_action(&server, path);
+    let location = |resp: &reqwest::Response| {
+        assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+        resp.headers()["location"].to_str().unwrap().to_string()
+    };
+
+    let disable = act("/admin/packages/notice.pkg/1.0.0/disable").await;
+    let to = location(&disable);
+    // `D2-3`: the fragment has the page script move the focus to the
+    // notice, and the title starts with it, so a screen reader says it.
+    assert_eq!(to, "/admin/packages/notice.pkg?done=disable&v=1.0.0#done");
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains(
+            "<p id=\"done\" class=\"notice\" role=\"status\" tabindex=\"-1\">Disabled \
+             Notice.Pkg 1.0.0: clients can no longer see or download it.</p>"
+        ),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Disabled 1.0.0 \u{2014} Admin \u{2014} Notice.Pkg</title>"),
+        "{page}"
+    );
+    let again = act("/admin/packages/notice.pkg/1.0.0/disable").await;
+    let page = admin_html(&server, &location(&again)).await;
+    assert!(
+        page.contains("Notice.Pkg 1.0.0 was already disabled; nothing changed."),
+        "{page}"
+    );
+    // A link whose claim the table contradicts shows nothing.
+    let page = admin_html(&server, "/admin/packages/notice.pkg?done=enable&v=1.0.0").await;
+    assert!(!page.contains("role=\"status\">Enabled"), "{page}");
+
+    // A client's delete unlists; the row then offers to list it again.
+    let unlist = server
+        .client
+        .delete(server.url("/api/v2/package/Notice.Pkg/2.0.0"))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert!(unlist.status().is_success(), "{}", unlist.status());
+    let page = admin_html(&server, "/admin/packages/notice.pkg").await;
+    assert!(
+        page.contains("/admin/packages/notice.pkg/2.0.0/relist"),
+        "{page}"
+    );
+    assert!(
+        page.contains("List again<span class=\"vh\"> 2.0.0</span>"),
+        "{page}"
+    );
+    let relist = act("/admin/packages/notice.pkg/2.0.0/relist").await;
+    let page = admin_html(&server, &location(&relist)).await;
+    assert!(page.contains("Listed Notice.Pkg 2.0.0 again"), "{page}");
+    assert!(!page.contains("/2.0.0/relist"), "{page}");
+    let search: serde_json::Value = server
+        .client
+        .get(server.url("/v3/search?q=notice.pkg"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(search["data"][0]["version"], "2.0.0", "{search}");
+
+    // Delete: on the package page while versions remain, then on the
+    // dashboard.
+    let delete = act("/admin/packages/notice.pkg/2.0.0/delete").await;
+    let page = admin_html(&server, &location(&delete)).await;
+    assert!(
+        page.contains("Deleted Notice.Pkg 2.0.0 from this feed."),
+        "{page}"
+    );
+    let delete = act("/admin/packages/notice.pkg/1.0.0/delete").await;
+    let to = location(&delete);
+    // `D2-5`: the id as published, not as the lower-cased path has it.
+    assert_eq!(to, "/admin?done=delete&v=1.0.0&id=Notice.Pkg#done");
+    let page = admin_html(&server, &to).await;
+    assert!(
+        page.contains("Deleted Notice.Pkg 1.0.0 from this feed."),
+        "{page}"
+    );
+    // The dashboard does not claim a delete of a version the feed holds,
+    // nor of one that never was here.
+    push_multipart(&server, API_KEY, build_nupkg("Kept.Pkg", "1.0.0", b"k")).await;
+    let page = admin_html(&server, "/admin?done=delete&v=1.0.0&id=kept.pkg").await;
+    assert!(!page.contains("Deleted"), "{page}");
+    let page = admin_html(&server, "/admin?done=delete&v=1.0&id=Evil.Package").await;
+    assert!(!page.contains("Deleted"), "{page}");
 }
 
 #[tokio::test]
@@ -338,7 +586,10 @@ async fn a_cleanup_deletes_what_it_showed_and_keeps_pins() {
     // A stale plan deletes nothing, and says so.
     let stale = run_retention(&server, "plan=not-what-was-shown").await;
     assert_eq!(stale.status(), reqwest::StatusCode::SEE_OTHER);
-    assert_eq!(stale.headers()["location"], "/admin/retention?changed=1");
+    assert_eq!(
+        stale.headers()["location"],
+        "/admin/retention?changed=1#done"
+    );
     let flat = |v: &str| format!("/v3/package/clean.pkg/{v}/clean.pkg.{v}.nupkg");
     assert!(status_of(&server, &flat("2.0.0")).await.is_success());
 
@@ -687,9 +938,8 @@ async fn settings_page_shows_policy_without_secrets() {
     assert!(resp.status().is_success());
     let body = resp.text().await.unwrap();
     assert!(body.contains("Settings"));
-    assert!(body.contains("Required (API key)"));
-    assert!(body.contains("Keep newest stable"));
-    assert!(body.contains("7"));
+    assert!(body.contains("Required (push key)"));
+    assert!(body.contains("<b>Newest stable versions kept</b>7 per package<"));
     // The actual API key must never appear on the unauthenticated page.
     assert!(!body.contains(API_KEY));
 }
@@ -887,7 +1137,17 @@ async fn embedded_docs_site_is_served() {
         .unwrap_or("")
         .to_string();
     assert!(content_type.starts_with("text/html"), "got {content_type}");
-    assert!(!resp.text().await.unwrap().is_empty());
+    let body = resp.text().await.unwrap();
+    assert!(!body.is_empty());
+    // Without the rendered site, the placeholder links to the Markdown sources
+    // of this very version, not to the repository's front page.
+    if body.contains("Documentation not bundled") {
+        let link = format!(
+            "https://github.com/thoscut/yanuget/tree/v{}/docs",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(body.contains(&link), "placeholder lacks {link}: {body}");
+    }
 
     // /docs (no trailing slash) redirects to /docs/ (reqwest follows it to 200).
     let red = server.client.get(server.url("/docs")).send().await.unwrap();

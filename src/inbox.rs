@@ -84,7 +84,7 @@ pub fn check_location(inbox: &Path, storage: &Path) -> Result<()> {
     let inbox = std::fs::canonicalize(inbox)?;
     let storage = std::fs::canonicalize(storage)?;
     if inbox.starts_with(&storage) || storage.starts_with(&inbox) {
-        return Err(Error::BadRequest(format!(
+        return Err(Error::Config(format!(
             "the inbox {} and the package store {} must not contain each other",
             inbox.display(),
             storage.display()
@@ -621,7 +621,10 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         let apart = dir.path().join("inbox");
         std::fs::create_dir_all(&apart).unwrap();
-        assert!(check_location(&inside, &store).is_err());
+        assert!(matches!(
+            check_location(&inside, &store),
+            Err(Error::Config(_))
+        ));
         assert!(check_location(&store, &store).is_err());
         assert!(check_location(&apart, &store).is_ok());
     }

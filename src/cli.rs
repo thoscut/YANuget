@@ -52,6 +52,9 @@ enum AdminAction {
     Pin(VersionArgs),
     /// Let retention consider a version again.
     Unpin(VersionArgs),
+    /// List an unlisted version again: a client's `nuget delete` only
+    /// unlists, and this undoes it.
+    Relist(VersionArgs),
     /// Remove a version from this feed for good.
     Delete(DeleteArgs),
 }
@@ -81,9 +84,14 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         AdminAction::Disable(t) => (Action::Disable, t),
         AdminAction::Pin(t) => (Action::Pin, t),
         AdminAction::Unpin(t) => (Action::Unpin, t),
+        AdminAction::Relist(t) => (Action::Relist, t),
         AdminAction::Delete(d) => {
             if !d.yes {
-                bail!("delete cannot be undone; add --yes to delete it");
+                bail!(
+                    "deleting {} {} cannot be undone; add --yes to delete it",
+                    d.target.id,
+                    d.target.version
+                );
             }
             (Action::Delete, &d.target)
         }
@@ -98,19 +106,46 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         None
     };
 
-    let (prefix, config_key) = match &config {
+    let (prefix, config_key, feed_name) = match &config {
         Some(config) => feed_from_config(config, args.feed.as_deref())?,
         None => (
             args.feed
                 .as_deref()
                 .map_or(String::new(), |f| format!("/{f}")),
             None,
+            args.feed.clone(),
         ),
     };
-    let key = key_given.or(config_key).context(
-        "no admin key: set YANUGET_ADMIN_KEY, pass --admin-key-file, or configure the feed's \
-         admin_api_key",
-    )?;
+    // Where the key came from, for the message should the server refuse it:
+    // the file, and whether the key is the feed's own or the global one a
+    // feed without its own uses (`P3-9`).
+    let config_origin = || {
+        let place = config_path.unwrap_or("the environment");
+        let own = config.as_ref().is_some_and(|c| {
+            c.feeds.iter().any(|f| {
+                Some(f.name.to_ascii_lowercase())
+                    == feed_name.as_ref().map(|n| n.to_ascii_lowercase())
+                    && f.admin_api_key.is_some()
+            })
+        });
+        let global_env = ["YANUGET_ADMIN_API_KEY", "YANUGET_ADMIN_API_KEY_FILE"]
+            .into_iter()
+            .find(|v| std::env::var_os(v).is_some());
+        let used_by = feed_name.as_ref().map_or(String::new(), |name| {
+            format!(" (global, used by feed {name})")
+        });
+        match (&feed_name, own, global_env) {
+            (Some(name), true, _) => format!("admin_api_key of [[feeds]] {name} in {place}"),
+            (_, _, Some(var)) => format!("{var}{used_by}"),
+            _ => format!("admin_api_key in {place}{used_by}"),
+        }
+    };
+    let (key, origin) = key_given
+        .or_else(|| config_key.map(|k| (k, config_origin())))
+        .context(
+            "no admin key: set YANUGET_ADMIN_KEY, pass --admin-key-file, or configure the \
+             feed's admin_api_key",
+        )?;
 
     let (base, certs) = match (&args.url, &config) {
         (Some(url), _) => {
@@ -126,7 +161,10 @@ pub async fn run_admin(config_path: Option<&str>, args: AdminArgs) -> anyhow::Re
         (None, None) => unreachable!("loaded above when no --url is given"),
     };
 
-    let client = AdminClient::new(&format!("{base}{prefix}"), &key, certs)?;
+    let mut client = AdminClient::new(&format!("{base}{prefix}"), &key, certs)?.key_from(&origin);
+    if let Some(name) = &feed_name {
+        client = client.naming_feed(name);
+    }
     let line = client.run(action, &target.id, &target.version).await?;
     println!("{line}");
     Ok(())
@@ -158,8 +196,9 @@ fn this_machine(config: &Config) -> (String, CertPolicy) {
     }
 }
 
-/// The key from --admin-key-file or YANUGET_ADMIN_KEY, if either is given.
-fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<String>> {
+/// The key from --admin-key-file or YANUGET_ADMIN_KEY, if either is given,
+/// with where it came from.
+fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<(String, String)>> {
     let from_env = std::env::var("YANUGET_ADMIN_KEY").ok();
     match (&args.admin_key_file, from_env) {
         (Some(_), Some(_)) => {
@@ -168,18 +207,22 @@ fn admin_key_override(args: &AdminArgs) -> anyhow::Result<Option<String>> {
         (Some(path), None) => {
             let raw = std::fs::read_to_string(path)
                 .with_context(|| format!("--admin-key-file {}", path.display()))?;
-            Ok(Some(raw.trim_end_matches(['\r', '\n']).to_string()))
+            Ok(Some((
+                raw.trim_end_matches(['\r', '\n']).to_string(),
+                format!("--admin-key-file {}", path.display()),
+            )))
         }
-        (None, env) => Ok(env),
+        (None, env) => Ok(env.map(|k| (k, "YANUGET_ADMIN_KEY".to_string()))),
     }
 }
 
-/// The feed's URL prefix on the server and its admin key, as the
-/// configuration defines them.
+/// The feed's URL prefix on the server, its admin key, and its name when
+/// there is more than the single implicit feed, as the configuration
+/// defines them.
 fn feed_from_config(
     config: &Config,
     feed: Option<&str>,
-) -> anyhow::Result<(String, Option<String>)> {
+) -> anyhow::Result<(String, Option<String>, Option<String>)> {
     let feeds = config.resolved_feeds()?;
     let chosen = match feed {
         Some(name) => feeds
@@ -197,7 +240,8 @@ fn feed_from_config(
             names(&feeds)
         ),
     };
-    Ok((chosen.prefix.clone(), chosen.admin_api_key.clone()))
+    let name = (feeds.len() > 1 || chosen.name != DEFAULT_FEED).then(|| chosen.name.clone());
+    Ok((chosen.prefix.clone(), chosen.admin_api_key.clone(), name))
 }
 
 fn names(feeds: &[yanuget::config::ResolvedFeed]) -> String {
@@ -235,6 +279,8 @@ pub async fn run_config(config_path: Option<&str>, args: ConfigArgs) -> anyhow::
                 yanuget::config_check::check_stored_feeds(&config, &mut report).await;
             }
             for e in &report.errors {
+                // Not "error: configuration error: ...".
+                let e = e.strip_prefix("configuration error: ").unwrap_or(e);
                 println!("error: {e}");
             }
             for w in &report.warnings {
@@ -243,6 +289,15 @@ pub async fn run_config(config_path: Option<&str>, args: ConfigArgs) -> anyhow::
             for n in &report.notes {
                 println!("note: {n}");
             }
+            // A configuration that does not load stops the check at its
+            // first error; "has 1 error" read as "fix this one and it is
+            // ok" (`P3-2`).
+            if report.stopped {
+                bail!(
+                    "the check stops at the first error in the configuration; fix it and run \
+                     the check again until it ends with \"configuration ok\""
+                );
+            }
             if !report.is_ok() {
                 bail!(
                     "the configuration has {} error{}",
@@ -250,8 +305,14 @@ pub async fn run_config(config_path: Option<&str>, args: ConfigArgs) -> anyhow::
                     if report.errors.len() == 1 { "" } else { "s" }
                 );
             }
+            // "ok" over a screenful of warnings read as "nothing to look at".
+            let warned = match report.warnings.len() {
+                0 => String::new(),
+                1 => ", with 1 warning".to_string(),
+                n => format!(", with {n} warnings"),
+            };
             println!(
-                "configuration ok{}",
+                "configuration ok{warned}{}",
                 config_path.map_or(String::new(), |p| format!(": {p}"))
             );
             Ok(())

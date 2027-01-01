@@ -35,6 +35,79 @@ pub(super) fn id_prefix_list(prefixes: &[String]) -> String {
     }
 }
 
+/// When the scheduled cleanup runs next, as "2023-11-14 22:27 UTC (in 14
+/// min)", with the minutes until then; `None` when nothing is scheduled.
+pub(super) fn next_cleanup(
+    rules: &crate::config::RetentionConfig,
+    next_run: Option<jiff::Timestamp>,
+    now: jiff::Timestamp,
+) -> Option<(String, u64)> {
+    let scheduled = rules.enabled && rules.interval_hours > 0;
+    next_run.filter(|_| scheduled).map(|at| {
+        let minutes = ((at.as_second() - now.as_second()).max(0) as u64).div_ceil(60);
+        let soon = if minutes < 120 {
+            format!("in {minutes} min")
+        } else {
+            format!("in {} h", minutes / 60)
+        };
+        (
+            format!("{} UTC ({soon})", at.strftime("%Y-%m-%d %H:%M")),
+            minutes,
+        )
+    })
+}
+
+/// The retention rules as rows, in the same words on the settings and the
+/// retention page: one name for the cleanup (not "sweep" here and "prune"
+/// there), and On/Off throughout. `next` is when the scheduled cleanup runs
+/// next ([`next_cleanup`]), for a page that does not say it elsewhere.
+pub(super) fn retention_rules(
+    rules: &crate::config::RetentionConfig,
+    next: Option<&str>,
+) -> String {
+    let on_off = |b: bool| if b { "On" } else { "Off" };
+    let limit = |n: Option<usize>| match n {
+        Some(n) => format!("{n} per package"),
+        None => "No limit".to_string(),
+    };
+    let mut rows = String::from("<div class=\"kv wide\">");
+    rows.push_str(&kv("Retention", on_off(rules.enabled)));
+    rows.push_str(&kv(
+        "Newest stable versions kept",
+        &limit(rules.keep_latest_stable),
+    ));
+    rows.push_str(&kv(
+        "Newest pre-release versions kept",
+        &limit(rules.keep_latest_prerelease),
+    ));
+    rows.push_str(&kv(
+        "Maximum age",
+        &match rules.max_age_days {
+            Some(d) => format!("{d} day{}", plural(d as i64)),
+            None => "No limit".to_string(),
+        },
+    ));
+    rows.push_str(&kv(
+        "Ids never cleaned up",
+        &id_prefix_list(&rules.exclude_id_prefixes),
+    ));
+    let scheduled = rules.enabled && rules.interval_hours > 0;
+    rows.push_str(&kv(
+        "Scheduled cleanup",
+        &match (next, scheduled) {
+            (_, false) => "Off".to_string(),
+            (Some(when), true) => format!("Every {} h; the next at {when}", rules.interval_hours),
+            (None, true) => format!("Every {} h", rules.interval_hours),
+        },
+    ));
+    rows.push_str(&kv(
+        "Cleanup after each push",
+        on_off(rules.enabled && rules.prune_on_push),
+    ));
+    rows.push_str("</div>");
+    rows
+}
+
 /// A key/value row with an escaped text value.
 pub(super) fn kv(label: &str, value: &str) -> String {
     kv_html(label, &escape_html(value))

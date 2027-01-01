@@ -10,11 +10,16 @@ server written in Rust. YANuget is a from-scratch reimplementation of
 around one guiding constraint: **handle very large packages (25 GB and beyond)
 without ever loading them into memory.**
 
-> Status: the core is complete and verified end to end against the real `dotnet`
-> client in CI — pack, push, restore, build and run, plus the symbol server —
-> on a single feed. The multi-feed features are covered by the Rust test suite.
-> See [Roadmap](#roadmap) for what is not implemented, and the
-> [changelog](CHANGELOG.md) for what changed.
+> **Status: pre-1.0, one maintainer, no known production deployments yet.**
+> CI checks the core end to end against the real `dotnet` client — pack, push,
+> restore, build and run, plus the symbol server — on a single feed; the
+> multi-feed features are covered by the Rust test suite. Streaming is tested
+> weekly with a 5 GiB package; 25 GB is the design target, not a measured
+> figure ([measurements](docs/large-packages.md#measured)). See
+> [Roadmap](#roadmap) for what is not implemented, and the
+> [changelog](CHANGELOG.md) for what changed. Running or evaluating YANuget?
+> [Tell us](https://github.com/thoscut/yanuget/issues/new?template=running-yanuget.yml)
+> what worked and what was missing.
 
 ---
 
@@ -75,16 +80,20 @@ code renders, not a mock-up that drifted.
 ### Container
 
 ```bash
-docker run -d --name yanuget -p 5000:5000 \
-  -e YANUGET_API_KEY=change-me \
-  -v yanuget-data:/data \
-  ghcr.io/thoscut/yanuget:latest
+docker run -d --name yanuget -p 127.0.0.1:5000:5000 -e YANUGET_API_KEY=change-me -v yanuget-data:/data ghcr.io/thoscut/yanuget:latest
 ```
 
-`change-me` is a placeholder: for anything but a first try, use a long random
-key (`openssl rand -hex 24`). The server speaks HTTPS with a self-signed
-certificate from the first start (see [below](#from-source)); copy it out of the
-container to trust it:
+`127.0.0.1:` keeps the try-out reachable from this machine only; drop it when
+others should connect, and give the server a long random push key then:
+`change-me` is a placeholder anyone can read here. `openssl rand -hex 24` makes
+one; Windows PowerShell has no `openssl`, but this does the same:
+
+```powershell
+$b = New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); -join ($b | ForEach-Object { $_.ToString('x2') })
+```
+
+The server speaks HTTPS with a self-signed certificate from the first start
+(see [below](#from-source)); copy it out of the container to trust it:
 
 ```bash
 docker cp yanuget:/data/tls/cert.pem .
@@ -93,9 +102,34 @@ docker cp yanuget:/data/tls/cert.pem .
 ### Pre-built binary
 
 Download the archive for your platform from the
-[latest release](https://github.com/thoscut/yanuget/releases/latest), verify it
-against `SHA256SUMS`, unpack and run. Release binaries ship the full offline
-documentation.
+[latest release](https://github.com/thoscut/yanuget/releases/latest) together
+with `SHA256SUMS`, and check it (more ways, signatures included:
+[Verifying a release](SECURITY.md#verifying-a-release)):
+
+```bash
+sha256sum -c --ignore-missing SHA256SUMS     # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+```
+
+On Windows, compare `(Get-FileHash <archive>).Hash` with the archive's line in
+`SHA256SUMS`. Unpack it and start the server from the unpacked directory, for
+a try-out on this machine only. On Linux or macOS:
+
+```bash
+YANUGET_HOST=127.0.0.1 YANUGET_API_KEY=change-me ./yanuget
+```
+
+On Windows, in PowerShell:
+
+```powershell
+$env:YANUGET_HOST = "127.0.0.1"; $env:YANUGET_API_KEY = "change-me"; .\yanuget.exe
+```
+
+Leave out `YANUGET_HOST` when others should connect, and use a long random push
+key then.
+
+The data, and with it the certificate, goes to `data/` under the directory you
+started it from: `./data/tls/cert.pem` (`.\data\tls\cert.pem` on Windows).
+Release binaries ship the full offline documentation.
 
 The Linux archives also contain a hardened systemd unit (`yanuget.service`) and
 its system user (`yanuget.sysusers`). The unit runs the server as an
@@ -116,7 +150,7 @@ the image.
 # Build (Rust 1.94+)
 cargo build --release
 
-# Run with an API key and a data directory
+# Run with a push key and a data directory
 YANUGET_API_KEY=change-me ./target/release/yanuget
 ```
 
@@ -126,8 +160,8 @@ Or install a release tag with Cargo (YANuget is not on crates.io yet):
 cargo install --git https://github.com/thoscut/yanuget --tag vX.Y.Z --locked yanuget
 ```
 
-Same binary, except that `/docs` serves a placeholder linking to the online
-documentation, since the rendered site is generated rather than kept in the
+Same binary, except that `/docs` serves a placeholder linking to the Markdown
+sources on GitHub, since the rendered site is generated rather than kept in the
 repository.
 
 The server prints its listen address and service index URL on startup.
@@ -143,8 +177,9 @@ Nothing will trust that certificate yet, and `dotnet nuget` and `choco` have no
   shows for Windows, macOS and Linux;
 - **turn TLS off for local work** — `YANUGET_TLS_ENABLED=false`, then use
   `http://localhost:5000` in the commands below. NuGet warns about an `http`
-  source, and from the .NET 10 SDK on refuses it (`NU1302`) unless the source
-  carries `allowInsecureConnections="true"` in `nuget.config`. Never for a
+  source, and recent .NET SDKs refuse it (`NU1302`) unless the source
+  carries `allowInsecureConnections="true"` in `nuget.config`
+  ([commands](docs/clients.md#plain-http-for-a-local-try-out)). Never for a
   server anyone else uses;
 - **use a real certificate** in production via `tls_cert_path`/`tls_key_path`,
   or terminate TLS at a reverse proxy and set `tls_enabled = false`.
@@ -155,31 +190,105 @@ server is up. See [docs/configuration.md](docs/configuration.md#tls).
 
 ### Add the feed and push a package
 
+Try it in a scratch directory with a `nuget.config` of its own, so the feed is
+added there and not to every project on the machine:
+
+```bash
+mkdir yanuget-try
+cd yanuget-try
+dotnet new nugetconfig
+```
+
 No package at hand? Make one to try the feed with:
 
 ```bash
-dotnet new classlib -n MyPackage
-dotnet pack MyPackage -o . -p:Version=1.0.0   # writes MyPackage.1.0.0.nupkg
+dotnet new classlib -n Contoso.Hello
+dotnet pack Contoso.Hello -o . -p:Version=1.0.0   # writes Contoso.Hello.1.0.0.nupkg
 ```
 
-```bash
-dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget
+Add the feed to that `nuget.config` and push the package:
 
-dotnet nuget push MyPackage.1.0.0.nupkg \
-  --source yanuget \
-  --api-key change-me
+```bash
+dotnet nuget add source https://localhost:5000/v3/index.json -n yanuget --configfile nuget.config
+dotnet nuget push Contoso.Hello.1.0.0.nupkg --source yanuget --api-key change-me
 ```
 
 ### Restore from it
 
 ```bash
-dotnet new console -n UseIt && cd UseIt
-dotnet add package MyPackage --version 1.0.0 --source yanuget
+dotnet new console -n UseIt
+cd UseIt
+dotnet add package Contoso.Hello --version 1.0.0 --source yanuget
 ```
 
-The package also shows up in the gallery at `https://localhost:5000/`. If the
-feed requires approval, the push answers with a warning that the version is
+`Contoso.Hello` is not on nuget.org, so a restore that finds it found it on
+your feed. Its page in the gallery,
+`https://localhost:5000/packages/contoso.hello`, now counts one download. If
+the feed requires approval, the push answers with a warning that the version is
 pending, and it appears only once an admin approves it.
+
+### Clean up
+
+When you are done trying, nothing of the try-out needs to stay behind.
+
+First, if you trusted the certificate, take it out again as
+[Removing the certificate](docs/clients.md#removing-the-certificate) shows,
+while `cert.pem` still exists: the copy from the container, or
+`data/tls/cert.pem` next to the binary. Trust that stays behind outlives the
+server.
+
+Then remove the server, its data and the try-out:
+
+```bash
+docker rm -f yanuget            # the server (a binary: stop it, delete its data/)
+docker volume rm yanuget-data   # and its data
+cd ../..
+rm -rf yanuget-try ~/.nuget/packages/contoso.hello   # the projects, and the copy in NuGet's cache
+```
+
+In PowerShell, the last line is:
+
+```powershell
+Remove-Item -Recurse -Force yanuget-try, "$env:USERPROFILE\.nuget\packages\contoso.hello"
+```
+
+and a binary's data, in the directory you started it from, goes with
+`Remove-Item -Recurse -Force data`.
+
+If you added the source without `--configfile`, remove it with
+`dotnet nuget remove source yanuget`.
+
+---
+
+## Using YANuget with Chocolatey
+
+YANuget is primarily intended as a private [Chocolatey](https://chocolatey.org)
+feed. Chocolatey CLI v2+ speaks the NuGet v3 protocol, so point it at the
+service index. Run these in an elevated PowerShell (*Run as administrator*):
+`choco install` needs one, and so does trusting the certificate.
+
+```powershell
+# No package at hand? Make one. The generated install script downloads an
+# installer you have not named yet, so for a first try remove the scripts:
+# the package then installs without running anything.
+choco new contoso-hello --version=1.0.0
+Remove-Item contoso-hello\tools\*.ps1
+choco pack contoso-hello\contoso-hello.nuspec   # writes contoso-hello.1.0.0.nupkg
+
+choco source add -n=yanuget -s="https://localhost:5000/v3/index.json"
+
+# Push (the push key is your YANUGET_API_KEY)
+choco push contoso-hello.1.0.0.nupkg -s="https://localhost:5000/v3/index.json" -k="change-me"
+
+# Install
+choco install contoso-hello --version 1.0.0 --source="https://localhost:5000/v3/index.json"
+```
+
+`choco source remove -n=yanuget` and `choco uninstall contoso-hello` undo the
+try-out.
+
+The web gallery's package page shows the exact `choco install` command for each
+version (configurable via `primary_client`).
 
 ---
 
@@ -194,7 +303,7 @@ The essentials:
 
 | Setting | Env var | Default | Notes |
 | --- | --- | --- | --- |
-| API key | `YANUGET_API_KEY` | *(none)* | The push/delete key. Unset, anyone who can reach the port may push and delete. **Set this.** |
+| Push key | `YANUGET_API_KEY` | *(none)* | The push/delete key. Unset, anyone who can reach the port may push and delete. **Set this.** |
 | Listen port | `YANUGET_PORT` | `5000` | |
 | Data directory | `YANUGET_DATA_DIR` | `./data` | Holds the package store and SQLite DB. |
 | Base URL | `YANUGET_BASE_URL` | *(per-request)* | Derived from `Host`/`X-Forwarded-*` (trusted peers only) if unset. |
@@ -313,25 +422,6 @@ first use and reuses it afterwards.
 
 ---
 
-## Using YANuget with Chocolatey
-
-YANuget is primarily intended as a private [Chocolatey](https://chocolatey.org)
-feed. Chocolatey CLI v2+ speaks the NuGet v3 protocol, so point it at the
-service index:
-
-```powershell
-choco source add -n=yanuget -s="https://localhost:5000/v3/index.json"
-
-# Push (the API key is your YANUGET_API_KEY)
-choco push my-package.1.0.0.nupkg -s="https://localhost:5000/v3/index.json" -k="change-me"
-
-# Install
-choco install my-package --version 1.0.0 --source="https://localhost:5000/v3/index.json"
-```
-
-The web gallery's package page shows the exact `choco install` command for each
-version (configurable via `primary_client`).
-
 ## Symbol server
 
 When `enable_symbol_server` is on (the default), YANuget accepts `.snupkg`
@@ -375,7 +465,7 @@ with no fonts, scripts or styles fetched from outside the network. Build it
 locally with:
 
 ```bash
-pip install -r requirements-docs.txt
+pip install --require-hashes -r requirements-docs.txt
 mkdocs build      # outputs site/, embedded at compile time
 ```
 
@@ -605,7 +695,7 @@ files today, so it also needs a streaming `PackageContent` variant.
 What is planned, and the open findings from the latest full review (security,
 correctness, CI, docs and test gaps, each with an id to reference in commits),
 are tracked in [ROADMAP.md](ROADMAP.md), including the plan for a Chocolatey
-internalizer ([`INT-…`](ROADMAP.md#chocolatey-internalizer)).
+internalizer ([`INT-…`](crates/yanuget-internalize/PLAN.md)).
 
 ---
 

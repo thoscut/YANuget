@@ -13,7 +13,7 @@ use super::helpers::{
 use super::{AppState, FeedCounters};
 use crate::config::OverwriteMode;
 use crate::error::{Error, Result};
-use crate::indexing::{self, IndexOptions};
+use crate::indexing::{self, DeleteForGood, IndexOptions};
 use crate::retention::{self, RetentionPolicy};
 use crate::space::Reservation;
 use crate::storage::TempPath;
@@ -24,6 +24,13 @@ pub(super) async fn push_package(
     State(state): State<AppState>,
     request: Request,
 ) -> Result<Response> {
+    // Where the version is approved, for the warning on a gated feed: the
+    // address the pusher reached this server at.
+    let admin_page = state
+        .feed
+        .admin
+        .is_enabled()
+        .then(|| state.url_builder(request.headers()).base().to_string());
     let (temp, summary) = receive_push(&state, request).await?;
 
     let options = IndexOptions {
@@ -46,6 +53,21 @@ pub(super) async fn push_package(
             Vec::new()
         },
         unlisted: false,
+        delete_for_good: if state.feed.hard_delete_enabled {
+            DeleteForGood::PushKey
+        } else if state.feed.admin.is_enabled() {
+            DeleteForGood::Admin
+        } else {
+            DeleteForGood::No
+        },
+        // `P2-6`: a refusal names the feed that holds the version only where
+        // anyone may read that feed anyway.
+        nameable_feeds: state
+            .feeds
+            .iter()
+            .filter(|f| f.readable_by_all && f.name != state.feed.name)
+            .map(|f| f.name.clone())
+            .collect(),
     };
     let state = state.clone();
     let warnings = detached(async move {
@@ -87,7 +109,12 @@ pub(super) async fn push_package(
                 Err(e) => tracing::error!(id = %result.id, error = %e, "prune-on-push failed"),
             }
         }
-        Ok(push_warnings(&state.feed.name, &result, pruned))
+        Ok(push_warnings(
+            &state.feed.name,
+            admin_page.as_deref(),
+            &result,
+            pruned,
+        ))
     })
     .await?;
 
@@ -103,18 +130,45 @@ pub(super) async fn push_package(
     Ok(response)
 }
 
-/// What a person who pushed `result` to `feed` should know beyond "created".
-fn push_warnings(feed: &str, result: &indexing::IndexResult, pruned: usize) -> Vec<String> {
+/// What a person who pushed `result` to `feed` should know beyond "created",
+/// each with what they can do about it: where the version is approved (the
+/// feed's address, `feed_base`, when it has an admin area), and what a
+/// license flag means for the version and how to clear it.
+fn push_warnings(
+    feed: &str,
+    feed_base: Option<&str>,
+    result: &indexing::IndexResult,
+    pruned: usize,
+) -> Vec<String> {
     let v = result.version.normalized();
     let id = &result.id;
     let mut warnings = Vec::new();
     if result.pending {
+        // The address goes last and without a full stop: ids hold dots, and
+        // a terminal that links it would take a trailing one along (`P2-10`).
+        let place = feed_base
+            .map(|base| format!(" (admin page: {base}/admin/packages/{})", id.to_lowercase()))
+            .unwrap_or_else(|| ".".to_string());
         warnings.push(format!(
             "{id} {v} is pending in feed {feed}: clients will not see it until an admin \
-             approves it."
+             approves it{place}"
         ));
     }
     if let Some(reason) = &result.flag_reason {
+        // `P3-3`: the way out depends on why. A blocked license stays
+        // refused even when it is also allowed, and a package without one
+        // has nothing to add to a list.
+        let way_out = if reason == "package declares no license" {
+            "If that is acceptable to you, ask an admin to set \
+             license_policy.allow_unlicensed = true; otherwise publish a new version that \
+             declares a license."
+        } else if reason.ends_with(" is blocked") {
+            "If the license is acceptable to you, ask an admin to remove it from \
+             license_policy.blocked; otherwise publish a new version under another license."
+        } else {
+            "If the license is acceptable to you, ask an admin to add it to \
+             license_policy.allowed; otherwise publish a new version under an allowed license."
+        };
         // A header value is one line of visible ASCII; the reason may not be.
         let reason: String = reason
             .chars()
@@ -127,7 +181,8 @@ fn push_warnings(feed: &str, result: &indexing::IndexResult, pruned: usize) -> V
             })
             .collect();
         warnings.push(format!(
-            "{id} {v} was flagged by the license policy of feed {feed}: {reason}"
+            "{id} {v} was flagged by the license policy of feed {feed}: {reason}. The \
+             version was accepted and is marked; an admin may disable it. {way_out}"
         ));
     }
     if pruned > 0 {
@@ -357,4 +412,97 @@ pub(super) async fn push_symbol_package(
         "indexed symbol package",
     );
     Ok(StatusCode::CREATED.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `T1-8`: a license reason is the package's own text, and may hold
+    /// anything. A warning that is not a valid header value is dropped
+    /// without a word, so the reason has to be made one.
+    #[test]
+    fn a_flag_reason_that_is_no_header_value_is_made_one() {
+        let result = indexing::IndexResult {
+            id: "Pkg".into(),
+            version: crate::version::NuGetVersion::parse("1.0.0").unwrap(),
+            pending: false,
+            flag_reason: Some("MIT\nÄ\u{7f}".into()),
+        };
+        let warnings = push_warnings("dev", None, &result, 0);
+        assert_eq!(warnings.len(), 1);
+        assert!(
+            warnings[0]
+                .starts_with("Pkg 1.0.0 was flagged by the license policy of feed dev: MIT???"),
+            "{}",
+            warnings[0]
+        );
+        for warning in &warnings {
+            assert!(HeaderValue::from_str(warning).is_ok(), "{warning:?}");
+        }
+    }
+
+    /// `P1-11`: each warning says what the pusher can do: where the version
+    /// is approved, and what a license flag means and how to clear it.
+    #[test]
+    fn push_warnings_say_what_can_be_done() {
+        let result = indexing::IndexResult {
+            id: "Gpl.Thing".into(),
+            version: crate::version::NuGetVersion::parse("1.0.0").unwrap(),
+            pending: true,
+            flag_reason: Some("license \"GPL-3.0-only\" is not allowed".into()),
+        };
+        let warnings = push_warnings("stable", Some("https://nuget.test/stable"), &result, 0);
+        // `P2-10`: the address ends the warning, with no full stop to be
+        // taken along into it.
+        assert_eq!(
+            warnings[0],
+            "Gpl.Thing 1.0.0 is pending in feed stable: clients will not see it until an \
+             admin approves it (admin page: https://nuget.test/stable/admin/packages/gpl.thing)"
+        );
+        // `P2-9`: ways out a pusher of someone else's package can take.
+        assert!(
+            warnings[1].ends_with(
+                "The version was accepted and is marked; an admin may disable it. If the \
+                 license is acceptable to you, ask an admin to add it to \
+                 license_policy.allowed; otherwise publish a new version under an allowed \
+                 license."
+            ),
+            "{}",
+            warnings[1]
+        );
+        // A feed without an admin area has no page to point at.
+        let warnings = push_warnings("stable", None, &result, 0);
+        assert!(
+            warnings[0].ends_with("until an admin approves it."),
+            "{}",
+            warnings[0]
+        );
+        // `P3-3`: a blocked license and a missing one have their own way out.
+        for (reason, way_out) in [
+            (
+                "license \"GPL-3.0-only\" is blocked",
+                "ask an admin to remove it from license_policy.blocked; otherwise publish \
+                 a new version under another license.",
+            ),
+            (
+                "package declares no license",
+                "ask an admin to set license_policy.allow_unlicensed = true; otherwise \
+                 publish a new version that declares a license.",
+            ),
+        ] {
+            let result = indexing::IndexResult {
+                pending: false,
+                flag_reason: Some(reason.into()),
+                ..result.clone()
+            };
+            let warnings = push_warnings("stable", None, &result, 0);
+            assert!(warnings[0].ends_with(way_out), "{}", warnings[0]);
+            assert!(
+                !warnings[0].contains("license_policy.allowed"),
+                "{}",
+                warnings[0]
+            );
+        }
+    }
 }

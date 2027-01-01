@@ -319,6 +319,8 @@ pub enum MembershipChange {
     Pinned(bool),
     /// Clear the pending flag.
     Approve,
+    /// Set the listed flag by hand, as [`PackageDatabase::set_listed`] does.
+    Listed(bool),
 }
 
 /// Which packages the admin dashboard lists.
@@ -330,6 +332,8 @@ pub enum AdminFilter {
     Pending,
     /// Those with a version a policy check flagged.
     Flagged,
+    /// Those with a version an admin disabled.
+    Disabled,
 }
 
 impl AdminFilter {
@@ -339,6 +343,7 @@ impl AdminFilter {
             "all" => Some(Self::All),
             "pending" => Some(Self::Pending),
             "flagged" => Some(Self::Flagged),
+            "disabled" => Some(Self::Disabled),
             _ => None,
         }
     }
@@ -349,19 +354,26 @@ impl AdminFilter {
             Self::All => "all",
             Self::Pending => "pending",
             Self::Flagged => "flagged",
+            Self::Disabled => "disabled",
         }
     }
 }
 
 /// One package on the admin dashboard: how many versions the feed holds,
-/// whatever their state, and how many of them are pending or flagged.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// whatever their state, and how many of them are pending, flagged,
+/// disabled or pinned.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AdminPackageSummary {
     /// The id as published.
     pub id: String,
     pub versions: i64,
     pub pending: i64,
     pub flagged: i64,
+    pub disabled: i64,
+    pub pinned: i64,
+    /// Versions a client's delete unlisted: still restorable by exact
+    /// version, but not in search.
+    pub unlisted: i64,
 }
 
 /// A page of the admin dashboard, and how many packages each filter has.
@@ -374,6 +386,8 @@ pub struct AdminOverview {
     pub pending: i64,
     /// Ids with at least one flagged version.
     pub flagged: i64,
+    /// Ids with at least one disabled version.
+    pub disabled: i64,
 }
 
 impl AdminOverview {
@@ -383,6 +397,7 @@ impl AdminOverview {
             AdminFilter::All => self.total,
             AdminFilter::Pending => self.pending,
             AdminFilter::Flagged => self.flagged,
+            AdminFilter::Disabled => self.disabled,
         }
     }
 }
@@ -492,12 +507,15 @@ pub trait PackageDatabase: Send + Sync {
     /// holding the version whose verdict blocks it refuses the replacement
     /// with [`Error::PolicyViolation`](crate::error::Error::PolicyViolation),
     /// and every other feed listed there has its flag set from its verdict.
+    /// The refusal names that feed only if it is in `nameable`, the feeds
+    /// anyone may read; otherwise it says "another feed".
     async fn replace_pending_version(
         &self,
         package: &Package,
         membership: &Membership,
         drop_files: bool,
         others: &[(String, crate::policy::PolicyOutcome)],
+        nameable: &[String],
     ) -> Result<Vec<PackageFile>>;
 
     /// The feeds in which a version is approved (held and not pending).

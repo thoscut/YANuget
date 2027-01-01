@@ -218,6 +218,24 @@ async fn restore_refuses_to_overwrite_data_unless_forced() {
         .to_string();
     assert!(err.contains("--force"), "{err}");
 
+    // What `restore --force` lists before it goes on: the versions the
+    // backup does not have.
+    let plan = yanuget::backup::plan_restore(&config_for(target.path()), backups.path())
+        .await
+        .unwrap()
+        .expect("the target holds data");
+    assert_eq!(plan.live_versions, 1);
+    let lost: Vec<String> = plan.lost.iter().map(ToString::to_string).collect();
+    assert_eq!(lost, ["Stale 9.0.0 (default)"]);
+    // An empty target has nothing to lose.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        yanuget::backup::plan_restore(&config_for(empty.path()), backups.path())
+            .await
+            .unwrap()
+            .is_none()
+    );
+
     let summary =
         yanuget::backup::restore(&config_for(target.path()), backups.path(), true, hidden())
             .await
@@ -739,4 +757,65 @@ async fn attached_files_and_symbols_are_backed_up_checked_and_restored() {
     let mut want = vec![blob, symbol];
     want.sort();
     assert_eq!(missing, want);
+}
+
+/// `P2-4`: the restore plan counts the live versions as `backup` counts
+/// them, one per id and version, and the feed entries apart: a version in
+/// two feeds is one version and two entries.
+#[tokio::test]
+async fn backup_and_the_restore_plan_count_versions_alike() {
+    let live = tempfile::tempdir().unwrap();
+    let two_feeds = || {
+        let mut config = config_for(live.path());
+        config.feeds = ["a", "b"]
+            .into_iter()
+            .map(|name| yanuget::config::FeedConfig {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect();
+        config
+    };
+    let base = serve(two_feeds()).await;
+    for feed in ["a", "b"] {
+        put(
+            &base,
+            &format!("/{feed}/api/v2/package"),
+            build_nupkg("Alpha", "1.0.0"),
+        )
+        .await;
+    }
+    put(&base, "/a/api/v2/package", build_nupkg("Beta", "1.0.0")).await;
+
+    let backups = tempfile::tempdir().unwrap();
+    let summary = yanuget::backup::backup(&two_feeds(), backups.path(), hidden())
+        .await
+        .unwrap();
+    assert_eq!(summary.manifest.packages, 2);
+    assert_eq!(summary.manifest.yanuget_version, yanuget::VERSION);
+
+    let plan = yanuget::backup::plan_restore(&two_feeds(), backups.path())
+        .await
+        .unwrap()
+        .expect("the live data is there");
+    assert_eq!(plan.live_versions, summary.manifest.packages);
+    assert_eq!(plan.live_entries, 3);
+    assert_eq!(plan.backup.packages, summary.manifest.packages);
+    assert!(plan.lost.is_empty());
+    assert!(plan.unreadable.is_none());
+
+    // `P3-7`: an entry added since, for a version the backup holds in
+    // another feed (a promotion), loses the entry and not the version.
+    put(&base, "/b/api/v2/package", build_nupkg("Beta", "1.0.0")).await;
+    put(&base, "/a/api/v2/package", build_nupkg("Gamma", "1.0.0")).await;
+    let plan = yanuget::backup::plan_restore(&two_feeds(), backups.path())
+        .await
+        .unwrap()
+        .expect("the live data is there");
+    let mut lost: Vec<String> = plan.lost.iter().map(ToString::to_string).collect();
+    lost.sort();
+    assert_eq!(
+        lost,
+        ["Beta 1.0.0 (b; the version stays in a)", "Gamma 1.0.0 (a)"]
+    );
 }

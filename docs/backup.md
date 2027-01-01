@@ -2,8 +2,9 @@
 
 `yanuget backup` writes a consistent copy of everything the server keeps (the
 database, the package store and the self-signed TLS pair) into a directory,
-**while the server keeps running**. `yanuget restore` puts it back. Moving a
-server to a new host is a backup on the old one and a restore on the new one.
+**while the server keeps running**. `yanuget restore` puts it back, and
+[Testing a backup](#testing-a-backup) rehearses that before you need it. Moving
+a server to a new host is a backup on the old one and a restore on the new one.
 
 ## Taking a backup
 
@@ -87,7 +88,7 @@ against someone else swapping directories in it while a run is under way.
 ### What it does not include
 
 - The configuration file (`yanuget.toml`). Back it up with the rest of `/etc`;
-  it holds the API keys.
+  it holds the keys.
 - A certificate and key configured with `tls_cert_path` / `tls_key_path`. Only
   the self-signed pair under `data_dir/tls` is included; the command reminds
   you when the server uses its own pair.
@@ -179,15 +180,125 @@ cannot be replayed into the restored one. The database is then opened the way
 the server opens it, which brings a backup taken by an older version up to the
 current schema.
 
-By default the target must be empty. To replace existing data, pass `--force`:
-the database is replaced, and the package store is made to match the backup
-exactly, which **deletes files the backup does not have**. Every file is copied
+By default the target must be empty, and `restore` stops when it is not. To
+replace existing data, run it again with `--force`: the database is replaced,
+and the package store is made to match the backup exactly, which **deletes
+versions the backup does not have**, such as those pushed after it was taken.
+Before it changes anything, `--force` lists them:
+
+```text
+The target already holds data (/var/lib/yanuget/yanuget.db, /var/lib/yanuget/packages).
+The backup is from 2026-12-29 13:21 UTC (2 h 5 min ago) and holds 3 package versions.
+Everything done since then is undone: pushes, approvals, pins, disabled and promoted versions, attached files.
+The data directory holds 4 package versions (5 feed entries); 2 feed entries are not in the backup and will be lost:
+  Contoso.Utils 1.2.0 (dev)
+  Contoso.Utils 1.1.0 (stable; the version stays in dev)
+Replace it with the backup? [y/N]
+```
+
+A version in two feeds is one package version and two feed entries, as
+`backup` counts them. An entry whose version the backup holds in another
+feed, such as a promotion since the backup, loses only that entry. A backup
+more than a week old is pointed out, and a live database that cannot be read
+is said so: it does not stop the restore, since replacing it is what a
+restore is for.
+
+It asks on a terminal; without one (a script, `docker run` without `-it`) it
+stops there, and `--yes` goes on without asking. Push a lost version again
+afterwards, or take a fresh backup first if it should be kept. Every file is copied
 from the backup, even one that already has the same size and modification
 time, so a live file damaged in place is replaced too. A backup inside the
 package store, or one containing it, is refused.
 
 Run it as the service user, so the restored files belong to the server. If you
 restore as root, `chown -R yanuget:yanuget` the data directory afterwards.
+
+## Testing a backup
+
+A backup that has never been restored is a hope, not a backup. Rehearse the
+restore before you need it, after each upgrade and every few months: into a
+throwaway directory on the same host, with the live server left running. How
+long it takes is roughly how long a real restore will take.
+
+As root, with the paths of your installation
+([Taking a backup](#taking-a-backup) shows them):
+
+```bash
+T=/var/tmp/yanuget-restore-test          # must not exist yet
+install -d -o yanuget -g yanuget "$T"
+
+# The live configuration, but every place it writes moved into $T and the
+# server on another port, reachable from this host only, by 127.0.0.1. Leave
+# out YANUGET_FILES_INBOX_DIR when the configuration has no files.inbox_dir.
+try() {
+  sudo -u yanuget env \
+    YANUGET_HOST=127.0.0.1 YANUGET_PORT=5099 YANUGET_ALLOWED_HOSTS=127.0.0.1 \
+    YANUGET_DATA_DIR="$T/data" \
+    YANUGET_STORAGE_PATH="$T/data/packages" \
+    YANUGET_DATABASE_PATH="$T/data/yanuget.db" \
+    YANUGET_FILES_INBOX_DIR="$T/inbox" \
+    yanuget --config /etc/yanuget/yanuget.toml "$@"
+}
+sudo -u yanuget mkdir "$T/inbox"
+
+time try restore /srv/backup/yanuget     # no --force: the target is empty
+try &                                     # the restored copy, on port 5099
+```
+
+`restore` prints the locations it wrote to: all of them must be under `$T`. If
+one is not, stop and check the configuration for another path setting.
+`YANUGET_ALLOWED_HOSTS` lets the copy answer to `127.0.0.1`: with `base_url`
+set it would answer `421` to any other name than the public one.
+
+Then check that the copy serves what the live server does. Fetch the service
+index, and one package from both servers and compare them. Set the two
+addresses first: the copy speaks `http://` when the configuration has
+`tls_enabled = false`, and with several feeds both URLs end in `/{feed}`:
+
+```bash
+LIVE=https://nuget.example.com      # the live server, as its clients reach it
+COPY=https://127.0.0.1:5099         # the copy
+
+curl -fsk "$COPY/v3/index.json" > /dev/null && echo "index ok"
+p=v3/package/contoso.hello/1.0.0/contoso.hello.1.0.0.nupkg   # one of yours, lower case
+curl -fsk "$COPY/$p" -o copy.nupkg && curl -fsk "$LIVE/$p" -o live.nupkg && sha256sum copy.nupkg live.nupkg
+```
+
+The two hashes must match. A download that fails stops the line with curl's
+error and prints no hash, so an empty answer cannot pass for a match. A feed
+with a `read_api_key` answers `401` to both downloads: add
+`-u "any:$READ_KEY"` to each, with the feed's read key as the password (the
+user name is not checked). Pick a version pushed shortly before the backup: it
+shows that the backup is recent, not only that it opens. Finally, stop the copy and remove it:
+
+```bash
+kill %1
+wait
+rm -rf "$T" copy.nupkg live.nupkg
+```
+
+**In a container**, the copy gets a new, empty volume of its own and another
+published port, with the image of the live version. Pass it the configuration
+the live container uses: `--env-file live.env` below stands for the live
+container's `-e` options, `--env-file` and `YANUGET_CONFIG` mount, and
+`-e YANUGET_ALLOWED_HOSTS=127.0.0.1` lets the copy answer to `127.0.0.1`, as
+above:
+
+```bash
+docker volume create yanuget-test
+docker run --rm --env-file live.env -v yanuget-test:/data -v /srv/backup/yanuget:/backup:ro \
+  ghcr.io/thoscut/yanuget:X.Y.Z restore /backup      # no --force: the volume is empty
+docker run -d --name yanuget-test -p 127.0.0.1:5099:5000 -v yanuget-test:/data \
+  --env-file live.env -e YANUGET_ALLOWED_HOSTS=127.0.0.1 ghcr.io/thoscut/yanuget:X.Y.Z
+```
+
+Compare it with the commands above (`COPY=https://127.0.0.1:5099`), then
+remove it:
+
+```bash
+docker rm -f yanuget-test
+docker volume rm yanuget-test
+```
 
 ## In a container
 
@@ -218,7 +329,7 @@ configuration but publishes no ports:
 
 ```bash
 docker compose stop yanuget
-docker compose run --rm --no-deps yanuget restore --force /backup
+docker compose run --rm --no-deps yanuget restore /backup
 docker compose start yanuget
 ```
 
@@ -226,16 +337,19 @@ Stop the service first. From 0.10.0 on the restore refuses while a server
 holds the [data lock](cli.md#offline-commands-and-a-running-server) on the
 volume, but an older release's image, the one you use to roll back an upgrade,
 only looks for a server on its own loopback address, and in a one-off
-container there is none to find. Leave out `--force` when restoring into a
-new, empty volume.
+container there is none to find. Into a volume that already holds data the
+restore stops and says so; add `--force` then, read the versions it lists as
+lost, and answer its question (`docker compose run` gives it a terminal).
+Releases up to 0.10.0 neither list nor ask: `--force` replaces the data
+straight away.
 
 Without Compose, the same with `docker run`, passing the configuration the
 server uses (its `-e`, `--env-file` and `YANUGET_CONFIG` mount) as well:
 
 ```bash
 docker stop yanuget
-docker run --rm -v yanuget-data:/data -v /srv/backup/yanuget:/backup \
-  ghcr.io/thoscut/yanuget:X.Y.Z restore --force /backup
+docker run --rm -it -v yanuget-data:/data -v /srv/backup/yanuget:/backup \
+  ghcr.io/thoscut/yanuget:X.Y.Z restore /backup
 docker start yanuget
 ```
 

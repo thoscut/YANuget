@@ -41,9 +41,10 @@ key as the password. A package's gallery page links to its admin page
 ("Manage versions").
 
 The dashboard at `/admin` lists the feed's packages with pending ones first.
-Each row carries badges with the number of pending and flagged versions, the
-filters **All**, **Pending** and **Flagged** narrow the list
-(`/admin?filter=pending`), and long lists are paged.
+Each row carries badges with the number of its pending, flagged, disabled,
+pinned and unlisted versions; the filters **All**, **Pending**, **Flagged**
+and **Disabled** narrow the list (`/admin?filter=pending`), and long lists are
+paged.
 
 ## Version states
 
@@ -53,7 +54,7 @@ each one; clients see only what the last column says.
 | State | How it gets there | What clients see |
 | --- | --- | --- |
 | **Listed** | Pushed, approved | In search and restore. |
-| **Unlisted** | `dotnet nuget delete` while `hard_delete_enabled` is off | Hidden from search, still restorable by exact version. |
+| **Unlisted** | `dotnet nuget delete` while `hard_delete_enabled` is off | Hidden from search, still restorable by exact version. **List again** in the admin area (or `yanuget admin relist`) undoes it. |
 | **Disabled** | **Disable** in the admin area | Nothing: hidden everywhere and not downloadable (`404`) until re-enabled. |
 | **Pending** | Entered a feed with `requires_approval` | Nothing, until an admin approves it. |
 | **Flagged** | Failed a `license_policy` with `action = "warn"` | Same as listed; the flag is for the operator. |
@@ -78,13 +79,20 @@ for all of them.
   and each row shows whether the next feed holds the version (`in stable`,
   `pending in stable`). See [Feeds and release rings](feeds.md#release-rings).
 * **Pin / unpin** a version to keep it from retention.
+* **List again** a version a client unlisted with `dotnet nuget delete`.
 * **Delete** a version from this feed. When no other feed holds it, its
   package, symbols and attached files are removed from disk. A delete cannot be
   undone; the confirmation says when a version is pinned. In a mirror feed the
   deleted version is not fetched again.
-* **Detach** an attached file from a version.
+* **Delete** an attached file from a version.
 
 To remove a whole package, tick all its versions and delete them.
+
+After each action the page says what it did, or that the version already was
+in that state. After an action on several versions it counts only those it
+changed and names the ones that already were in that state ("Pinned 1 of 2
+versions of Acme.Logging (2.8.0) … 2.7.4 was already pinned"), or says that
+nothing changed.
 
 ## Internalizer reports
 
@@ -127,7 +135,7 @@ enabled = true
 keep_latest_stable = 10        # per package
 keep_latest_prerelease = 5
 max_age_days = 180
-interval_hours = 24            # 0: only when an admin starts it
+interval_hours = 0             # set 24 once /admin/retention lists what you expect
 ```
 
 The newest stable version of a package (or the newest pre-release, if it has no
@@ -136,12 +144,14 @@ deleted by retention. A feed can override the rules in its own
 `[feeds.retention]` table.
 
 Before trusting the rules with your packages, start with `interval_hours = 0`
+and `prune_on_push = false` (push-time pruning does not wait for the sweep),
 and open `/admin/retention`. It shows the rules, what the last cleanup did, and
 every version the next cleanup would delete, with the reason and the space it
 frees. Set the interval once the list is what you expect. With an interval set,
-the first scheduled cleanup runs 15 minutes after startup (or one interval
-later, if that is shorter), never at startup itself, so a restart with new
-rules leaves time to look first. Its button deletes exactly that
+the first scheduled cleanup runs 15 minutes after startup, never at startup
+itself, so a restart with new
+rules leaves time to look first. The page says when the next one runs, and
+warns above the list when that is less than an hour away. Its button deletes exactly that
 list and nothing else; if a push changed the plan in the meantime, nothing is
 deleted and the page shows the new plan. All keys are in
 [Configuration → Retention](configuration.md#retention).
@@ -154,3 +164,9 @@ deleted and the page shows the new plan. All keys are in
   refused, so a hostile page cannot drive a signed-in browser.
 * If the admin area should not be reachable from everywhere, restrict
   `/admin` and `/{feed}/admin` at the reverse proxy.
+
+## Testing a backup
+
+Rehearse a restore before you need it, with the live server left running:
+[Testing a backup](backup.md#testing-a-backup) has the commands, for a host
+and for a container.

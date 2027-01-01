@@ -164,8 +164,22 @@ pub struct MirrorConfig {
 
 impl MirrorConfig {
     /// Reject a mirror configuration that cannot work as written.
+    ///
+    /// The upstream and the proxy have to be `http(s)` URLs: anything else
+    /// used to pass, and the server then reported a static mistake as an
+    /// unreachable upstream, over and over. Both may carry credentials, so
+    /// they are shown without them.
     pub fn validate(&self) -> Result<()> {
-        self.auth.validate()
+        self.auth.validate()?;
+        let shown = |url: &str| {
+            let url = url.to_string();
+            move || crate::mirror::redact_url(&url)
+        };
+        super::validate::http_url("mirror upstream", &self.upstream, shown(&self.upstream))?;
+        if let Some(proxy) = &self.proxy {
+            super::validate::http_url("mirror proxy", proxy, shown(proxy))?;
+        }
+        Ok(())
     }
 }
 
@@ -372,9 +386,14 @@ impl Config {
             if !seen.insert(f.name.to_ascii_lowercase()) {
                 return Err(Error::Config(format!("duplicate feed name: {}", f.name)));
             }
-            f.mirror
-                .validate()
-                .map_err(|e| Error::Config(format!("feed {:?}: {e}", f.name)))?;
+            f.mirror.validate().map_err(|e| {
+                // Its own message, without a second "configuration error:".
+                let e = match e {
+                    Error::Config(why) => why,
+                    other => other.to_string(),
+                };
+                Error::Config(format!("feed {}: {e}", f.name))
+            })?;
             // A feed that sets any push key of its own uses only those; otherwise
             // it falls back to the global keys.
             let feed_keys = combine_keys(&f.api_key, &f.api_keys);
@@ -447,7 +466,7 @@ impl Config {
             if let Some(target) = &f.promotes_to {
                 if !resolved.iter().any(|o| o.name == *target) {
                     return Err(Error::Config(format!(
-                        "feed {:?} promotes_to unknown feed {:?}",
+                        "feed {} promotes_to unknown feed {:?}",
                         f.name, target
                     )));
                 }
