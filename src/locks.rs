@@ -168,8 +168,14 @@ mod tests {
     #[tokio::test]
     async fn different_keys_do_not_block() {
         let _a = lock_version("A", "1.0.0").await;
-        // A different key must be acquirable while `_a` is held.
-        let _b = lock_version("B", "1.0.0").await;
+        // A different key must be acquirable while `_a` is held. Bounded, so
+        // a regression fails the test instead of hanging it.
+        let _b = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            lock_version("B", "1.0.0"),
+        )
+        .await
+        .expect("a lock on another key must not block");
     }
 
     #[test]

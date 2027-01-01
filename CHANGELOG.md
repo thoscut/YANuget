@@ -12,378 +12,163 @@ expected to change incompatibly at any version.
 
 ## [Unreleased]
 
-**Upgrading:** no schema change; 0.10.0 opens the database again. No setting
-is renamed or removed. The new `files.max_upload_space_percent` (default `80`)
-caps the share of the space free above `min_free_disk_bytes` that the uploads
-of the feeds of one push key may hold together. A resumable (tus) upload larger than
-that share is refused with `507` at its `POST`, where 0.10.0 admitted it: with
-120 GiB free and the 2 GiB reserve, that is one over 94.4 GiB. A file that size
-still goes in one `PUT` or through the SSH inbox; set
-`files.max_upload_space_percent = 100` to admit it resumably as before (see
-*Free space* in `docs/large-packages.md`). Pushes and `PUT`s in progress count
-towards the share as well, so a push beside other uploads of the same push key
-in progress, resumable or not, can see `507` where 0.10.0 took it, such as the
-last of many large packages a CI run pushes in parallel with one key.
+## [0.11.0] — YYYY-MM-DD
 
-A wrong admin key at the file and upload endpoints now counts against
-`rate_limit.max_failed_auth`, though the answer stays `403`. Behind a reverse
-proxy that asks for a Basic login of its own and passes the password on (nginx
-does by default), that password is taken for a wrong admin key on every such
-`403`: list the proxy in `trusted_proxies`, or one client retrying in a loop locks every client out
-with `429`. Further admin keys travel in `X-YANuget-Admin-Key` headers; a proxy
-that passes only the headers it knows has to let that one through. One HTTP/2
-connection carries at most 32 requests at once (200 before); further ones
-wait. A package with entry names that differ only in percent-encoding, or whose
-root `.nuspec` is one only before or after decoding, is refused, on a push and
-in a mirror alike. Code that uses `yanuget` as a library: see *Changed*.
-RUSTSEC-2026-0459 is still open, see *Security*.
+**Upgrading** from 0.10.0. There is no schema change, and no setting is renamed
+or removed. **Back up first**, with the 0.10.0 binary (`yanuget backup`): the
+database stays as it is, so 0.10.0 runs on it again if you go back.
 
-A key that is set but blank in the configuration file (`read_api_key = ""`,
-what a template writes for an empty value) now stops the server, as a blank
-`YANUGET_*` key variable already did: before, it read as no key, so a
-read-gated feed was served to anyone. Remove the line, or give it a key. The
-admin area now stays when `enable_web_ui = false`. The first scheduled
-retention sweep runs 15 minutes after startup instead of at startup.
+0. **Before the restart, run `config check` with the new binary** as the
+   service would load it (`sudo -u yanuget` misses the keys in `secrets.env`;
+   see *Commands you run by hand* in `docs/deployment.md`):
+   `sudo systemd-run --pipe --wait --collect --quiet -p User=yanuget -p
+   EnvironmentFile=/etc/yanuget/secrets.env -p
+   Environment=YANUGET_DATA_DIR=/var/lib/yanuget /path/to/new/yanuget
+   --config /etc/yanuget/yanuget.toml config check` (in a container: the new
+   image with the server's configuration and the arguments `config check`).
+   It stops at the first error, so run it until it ends `configuration ok`.
+   It finds 1 and 7; the rest needs your own look.
+1. **Blank keys in the file stop the server.** A key set but empty
+   (`read_api_key = ""`, as templates write) is an error, as a blank
+   `YANUGET_*` variable was; it read as no key, so a read-gated feed was open
+   to anyone. Remove the line or set a key.
+2. **Large resumable uploads.** The uploads of one push key's feeds may hold
+   `files.max_upload_space_percent` (default `80`) of the free space above
+   `min_free_disk_bytes`: a tus upload past that gets `507`, and so can a
+   push beside them. `100` restores the old behaviour (`docs/large-packages.md`).
+3. **A reverse proxy with a Basic login of its own** (nginx passes the
+   password on): a refused change to the files of an approved version counts
+   each admin key it offered that the server does not know, the proxy's
+   password included, against `rate_limit.max_failed_auth`; downloads and
+   pushes do not. If many users share the proxy's address, list it in
+   `trusted_proxies`. A proxy that passes only known headers must let
+   `X-YANuget-Admin-Key` through.
+4. **`enable_web_ui = false` no longer hides `/admin`.** With an admin key,
+   the admin area answers again (`/{feed}/admin` with `[[feeds]]`), behind the
+   key and the lockout. To keep it unreachable, block it at the reverse proxy
+   (`/admin`, `/*/admin`).
+5. **Packages** whose entry names differ only in percent-encoding, or whose
+   root `.nuspec` is one only before or after decoding, are refused.
+6. **Building from source** needs Rust 1.94; for the library see *Changed*.
+7. **Stricter configuration.** `base_url` must be an absolute `http(s)://` URL
+   without query, fragment or credentials (it is used trimmed, a space sent as
+   `%20`); `mirror.upstream` and `mirror.proxy` must be `http(s)://`;
+   `retention.max_age_days = 0` is an error (it deleted every unpinned version).
+8. **Restore runbooks:** `restore --force` lists what the backup lacks and
+   asks, so without a terminal it stops; add `--yes`. The 0.10.0 binary does
+   not know `--yes` for `restore`: a runbook that may run either needs both.
+9. **Smaller changes:** a `429` names its cause, `Retry-After` is the time
+   left; admin actions redirect to `…?done={action}&v={version}#done` (compare
+   the path only; after a selection, `same=` lists the versions that already
+   were in that state); `409` messages lose their `conflict: ` and may be up
+   to 640 characters; the startup line for a feed without a push
+   key reads as in `config check`; the first retention sweep runs 15 minutes
+   after startup; HTTP/2 allows 32 requests per connection at once (was 200).
 
 ### Security
 
-- The admin page's file delete did not count a wrong `X-YANuget-Admin-Key`
-  against `rate_limit.max_failed_auth`: holding one feed's admin key, a
-  client could guess another feed's at the general request rate. It is now
-  counted like at the file endpoints. (review of 2026-12-04, `T-3`)
-- A blank key in the configuration file is an error instead of no key, for
-  `api_key`, `api_keys`, `read_api_key`, `preview_api_key` and
-  `admin_api_key`, globally and per feed. (`T-1`, `T-4`)
-- RUSTSEC-2026-0459 is fixed: sqlx 0.9 takes `libsqlite3-sys` 0.40, which
-  bundles SQLite 3.54. Before, the bundled SQLite (before 3.54.0) could return
-  uninitialized page-cache memory when a database was opened with a crafted
-  `-wal` file of another page size next to it, and `cargo audit` in CI
-  ignored the advisory. The ignore is gone. (`DEP-14`)
-- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650,
-  RUSTSEC-2026-0659) and `url` 2.5.9 (RUSTSEC-2026-0592); `serde` 1.0.230 and
-  `pin-project-lite` 0.2.19 replace releases that were yanked.
-- Each wrong admin key a request offers at the file and upload endpoints
-  counts against `rate_limit.max_failed_auth` on its own, and a request
-  offering more admin keys than it could need (more than eight, or one per
-  feed that reviews what it serves and one more) is refused with `400` before
-  any is compared. One request with repeated `X-YANuget-Admin-Key` headers
-  could otherwise try some 95 (HTTP/1) to 270 (HTTP/2) keys for one counted
-  failure, and the `403` told which feeds' keys were still missing, so which
-  of them had been right; that list is left out when a wrong key was offered.
-  (`SEC-55`)
-- `yanuget backup` no longer writes through links in the backup directory.
-  The manifest and every copied file are staged under fresh names created
-  anew, a link in place of `.backup.lock` is not followed, and a directory
-  link under `packages/` or `tls/` (or in their place) stops the run. A link
-  at the manifest's fixed temp name used to overwrite whatever it pointed at,
-  the live database included, and a directory link put package files wherever
-  it pointed. The database snapshot is made and checked in a private
-  directory (mode `0700`) inside the backup directory, so no `-wal` or
-  `-journal` can be laid next to it between the clean-up and the open. The
-  backup directory should still be writable by the user `backup` runs as
-  alone. (`SEC-54`)
-- A resumable upload's hold on the space it has still to receive is bought
-  with bytes: each `PATCH` renews it by as much of the hour as its bytes are
-  of the upload's pace (its length over `files.upload_expiry_hours`), and one
-  without bytes does not renew it. Every `PATCH` used to renew the full
-  hour, so an empty one, or one byte, an hour kept the space promised for as
-  long as the upload may stay open (72 hours by default), and with it every
-  feed's uploads out with `507`. (`SEC-41`, `SEC-48`)
-- `files.max_upload_space_percent` (new, default `80`): the uploads of the
-  feeds of one push key together hold at most that share of the space free
-  above `min_free_disk_bytes`. Feeds count together when they accept a common
-  push key, directly or through another feed, so one global key holds one
-  share for all its feeds, not one each. Counted are the unfinished resumable
-  uploads that still hold their space, and pushes and `PUT …/files` in
-  progress with their declared `Content-Length`; a resumable upload being
-  created counts from the start, so a `PATCH` checking the share at the same
-  moment sees it. A resumable upload larger than the share is refused with
-  `507` at its `POST`, where it was admitted before. A push or `PUT` is
-  refused when it would take the group past its share beside what the group
-  has promised already; alone it is held to the volume only, so a file larger
-  than the share still goes in one `PUT`. One push key can no longer promise
-  the whole volume to uploads that never arrive, or that trickle. `0` or
-  `100` is no cap. (`SEC-41`, `SEC-48`)
-- The internalizer finds a package's Chocolatey scripts, and the entries its
-  prelude would replace, by the names NuGet extracts them under: an entry
-  such as `tools/chocolateyInstall%2Eps1` used to run on the client without
-  the prelude. A package with a script under a percent-encoded name is
-  refused, an override's `script` does not go into one, and the static
-  cross-check reads such scripts too. (`SEC-42`)
-- A package whose entries differ only in percent-encoding (`a.dll` and
-  `a%2Edll`) is refused, like one whose names differ only in case: a client
-  extracts both to the same file. (`SEC-42`)
-- The internalizer's prelude stops the install when a download helper is
-  there but is not a function of Chocolatey's `chocolateyInstaller` module,
-  instead of leaving it unwrapped. (`SEC-43`)
-- A wrong admin key at the file and upload endpoints (`PUT`/`DELETE
-  …/files/…`, `POST`/`PATCH …/uploads`) counts against
-  `rate_limit.max_failed_auth` like a `401`, though the answer is `403`. It
-  used to be held only to the general budget, and each guess was compared with
-  the admin key of every feed. (`SEC-51`)
-- One HTTP/2 connection may have at most 32 requests open at once (hyper's
-  default was 200), which bounds the open files and send buffers a client
-  that never reads its downloads can hold per connection. (`SEC-49`, partly)
-- `yanuget backup` deletes any `-wal`, `-shm` or `-journal` next to the
-  database snapshot in the backup directory before every time it opens it, as
-  `restore` does next to the live database. A log planted in a backup
-  directory other systems can write to was replayed into the snapshot it
-  checks and keeps. (`DEP-17`)
-- A package with an entry that is the root `.nuspec` only once percent-decoded
-  (`evil%2Enuspec`), or only before (`x%2Fgood.nuspec`), is refused: the
-  server and the NuGet client would read different manifests. (`SEC-50`)
+- Blank keys in the configuration file are an error instead of no key; a
+  blank `read_api_key` left a gated feed open. (`T-1`, `T-4`)
+- Every wrong admin key at the file and upload endpoints, the admin page's
+  file delete included, counts as a failed sign-in; a request offering more
+  admin keys than it could need is refused, and the `403` no longer tells
+  which feeds' keys were right. (`T-3`, `SEC-51`, `SEC-55`)
+- `yanuget backup` no longer writes through links in the backup directory (one
+  could overwrite the live database), and removes a stale `-wal`, `-shm` or
+  `-journal` next to the snapshot. (`SEC-54`, `DEP-17`)
+- One push key can no longer promise the whole volume to resumable uploads that
+  never arrive or trickle; one HTTP/2 connection may have at most 32 open
+  requests. (`SEC-41`, `SEC-48`, `SEC-49` partly)
+- Packages whose entry names collide once percent-decoded are refused: the
+  client would read something else than the server checked. (`SEC-42`,
+  `SEC-43`, `SEC-50`)
+- Dependencies: sqlx 0.9 with SQLite 3.54 (RUSTSEC-2026-0459, `DEP-14`),
+  `serde_json` 1.0.157, `url` 2.5.9; `jiff` for `chrono`; no more `rsa`.
 
 ### Fixed
 
-- `enable_web_ui = false` also removed `/admin`, so a feed with
-  `requires_approval` could approve nothing, and `yanuget admin` blamed a
-  missing admin key. The admin area is now mounted either way. (`T-2`)
-- A selection naming one version twice (`1.0` and `1.0.0`) moved it and then
-  failed with `404`; it is now one version. (`T-6`)
-- `yanuget admin` took any redirect for success; only `303` is, and another
-  one now says that a proxy may be in the way. (`T-7`)
-- `--config`, and `--url`, `--feed`, `--admin-key-file` and `--ca-cert` of
-  `yanuget admin`, are accepted after the sub-command too. (`T-8`, `D-5`)
-- A fresh database logged nine "database migrated" lines for steps it never
-  needed. (`D-9`)
-- The startup warning about short keys forgot the preview key, which
-  `config check` reported. Both use one list now. (`T-9`)
-- `scripts/Send-YanugetFile.ps1` could not attach a file to a version a feed
-  had approved, which since 0.10.0 takes admin credentials next to the push
-  key. It has `-AdminKey` (a `SecureString`) now, sent as HTTP Basic
-  credentials on every request and, like the push key, only to the origin of
-  `-Feed`.
-- `yanuget migrate` indexes a version the source has unlisted as unlisted, in
-  the write that adds it. It used to be listed first and unlisted in a second
-  write: visible in between, listed for good when that write failed (the next
-  run skips what the feed has), and counted as unlisted by hand, so a mirror
-  on the same feed never followed the source's listing for it again.
-  (`COR-44`)
-- `yanuget migrate` admits all downloads of a run through one space guard,
-  which also counts what the resumable uploads of a server running beside it
-  hold. Each download used to check the free space on its own, so parallel
-  ones could together write several times what was checked. (`MNT-29`)
-- The internalizer no longer prints the cause of an I/O or rewrite error
-  twice (`download cache: Permission denied: Permission denied`). (`MNT-30`)
-- The files of a version approved in two feeds that review what they serve,
-  with different admin keys, can be changed again: a request may carry
-  further admin keys in `X-YANuget-Admin-Key` headers next to its Basic
-  password, and still needs the key of every feed that approved the version.
-  No request could change them before. (`COR-45`)
-- A `yanuget backup` into an existing backup no longer deletes the last copy
-  of a file the live store has lost while its database still references it,
-  and reports a file missing from both. The check ran before the prune and
-  counted the earlier run's copy, which the prune then removed, leaving
-  `missing: []`. The kept copies are logged. (`COR-46`)
-- A symbol shared by two versions of a package (built once, packed twice) is
-  handed to the other version when the version that first stored it is
-  deleted or overwritten, if that version's own symbol package holds the same
-  PDB. It used to go with the first version, and the debugger got `404` for
-  the second. (`COR-47`)
-- Deleting or overwriting a version with symbols no longer extracts and
-  verifies the same-named PDBs of every other version of the package, once
-  per symbol, to look for one to hand each symbol to. A PDB is only read when
-  the symbol package's directory already lists it with the stored one's
-  length and CRC-32, each symbol package is listed once per delete, and
-  nothing is written out. With `prune_on_push` the cost was paid by the push.
-  (`COR-52`, `PERF-22`)
-- A symbol push that finds its PDBs already stored for another version keeps
-  their keys locked until its own symbol package is stored, so a delete of
-  that other version running alongside hands them over rather than deleting
-  them, and a delete releases each symbol's mapping together with its file,
-  so a push of the same PDB in the meantime is not refused as "already
-  claimed". A symbol is not handed to a version that is itself being deleted,
-  overwritten or given symbols at that moment; it goes, as in 0.10.0.
-  (`COR-53`, `MNT-38`)
-- A copy that `yanuget backup` keeps because the live store lost the file is
-  hashed, not only measured: when the version was overwritten since with a
-  build of the same size, the backup's copy holds the old bytes, and it is
-  reported under `missing` (and kept, as the last copy there is). (`COR-54`)
-- A mirror refresh downloads a version the upstream lists twice (`1.0` and
-  `1.0.0`, or a repeated entry) once. (`COR-48`)
-- yanuget-internalize: errors from HTTP requests (`config check`, downloads,
-  the upstream's package and document streams, building the HTTP client)
-  name their cause, such as "Connection refused" or the JSON error, instead
-  of only "error sending request". (`MNT-33`)
-- yanuget-internalize: an I/O error while reading or rewriting a package
-  names the package again ("cannot read the package …: No such file or
-  directory"), not just the operating system's message.
+- The first-run page follows the quick start (a test keeps them equal),
+  adds `--allow-insecure-connections` over plain HTTP, and says when anyone
+  can push. (`L1-1`, `D2-6`, `L2-2`, `D3-1`, `L3-8`, `D3-10`)
+- A port in use says which address and setting; no colour codes in the log
+  outside a terminal or with `NO_COLOR`; no overflow on screens of 320 px.
+  (`D1-7`, `L1-6`, `D1-8`, `D1-1`, `D1-10`, `D1-11`, `D2-1`, `D2-2`, `D3-2`)
+- With `[[feeds]]`, the banner lists each feed's service index (it printed a
+  root `/v3/index.json` that was a `404`), the root is a page listing the
+  feeds (JSON for scripts), an unknown address inside a feed gets that feed's
+  "Not found" page, `/{feed}/` redirects to `/{feed}`, and `/docs/` leads to
+  the first public feed's docs, which the banner names. (`T1-2`, `P1-4`,
+  `D2-8`, `D3-4`, `T3-3`, `T3-6`)
+- `enable_web_ui = false` removed `/admin` (`T-2`); a selection naming one
+  version twice failed (`T-6`); `yanuget admin` took any redirect for success
+  (`T-7`); global options failed after the sub-command (`T-8`, `D-5`); the
+  short-key warning forgot the preview key (`T-9`); a fresh database logged
+  nine "database migrated" lines (`D-9`).
+- `yanuget migrate` keeps a source version unlisted and holds its downloads
+  to one space guard; files of a version approved in two feeds can be changed
+  again; `backup` keeps the last copy of a file the live store lost; a symbol
+  shared by two versions survives the delete of the first; a mirror refresh
+  downloads a version listed twice once. (`COR-44` to `COR-48`, `COR-52` to
+  `COR-54`, `MNT-29`, `MNT-38`, `PERF-22`)
+- `Send-YanugetFile.ps1` can attach files to an approved version (`-AdminKey`).
+
+### Added
+
+- *List again* for unlisted versions (admin area, selection form,
+  `yanuget admin relist`); a *Disabled* filter and *disabled*, *pinned* and
+  *unlisted* badges; a status notice after each admin action, read out by
+  screen readers, that counts only what changed. (`D1-3` to `D1-5`, `D2-3`
+  to `D2-5`, `D2-7`, `D3-3`, `D3-5` to `D3-8`, `T3-2`, `T3-7`)
+- `restore --force` says how old the backup is, lists the versions it takes
+  away and asks (`--yes` to skip); a live database it cannot read no longer
+  stops it. (`P1-7`, `P2-3`, `P2-4`, `T2-1`, `T3-5`, `P3-7`, `P3-8`)
+- `config check` and startup warn in the same words, once for what several
+  feeds share: one key in two roles, `keep_latest_* = 0`, retention without a
+  limit, a short global key; the check ends `configuration ok, with N
+  warnings`, or says that it stops at the first error. Both note that
+  `prune_on_push` deletes on each push while the rules are previewed. (`T1-3`,
+  `P1-1`, `T1-9`, `P1-9`, `P2-1`, `P2-2`, `P2-11`, `T2-6`, `P3-1`, `P3-2`,
+  `P3-12`, `K3-4`)
+- The banner has an `Admin` line per feed with an admin key; builds not from
+  a tag show their commit (`0.11.0+48e5910`) in `--version`, the banner,
+  `/health/status`, the metrics and `backup.json`. (`D2-14`, `K1-10`, `T2-3`)
+- The retention page and the settings say when the next cleanup runs, and
+  the labels say "cleanup". (`P1-6`, `D2-10`, `P2-12`)
 
 ### Changed
 
-- Times are kept with `jiff` instead of `chrono`, which is unmaintained
-  (RUSTSEC-2026-0543); `cargo audit` reports no warning any more. What is
-  written does not change: the database, `backup.json` and the JSON answers
-  carry the same RFC 3339 text as before, so rows and backups of earlier
-  releases sort and read as they did.
-
-- The minimum supported Rust is 1.94 (from 1.89), for sqlx 0.9; the
-  container image is built with 1.94. (`DEP-14`)
-
-- A push answers `201` with an `X-NuGet-Warning`, which `dotnet`, `nuget`
-  and `choco` print, when the version waits for approval, was flagged by the
-  license policy, or `prune_on_push` removed older versions. (`P-2`)
-- An address locked out by `rate_limit.max_failed_auth` gets its own `429`
-  message ("too many failed sign-ins … a correct key included"), and the
-  server logs the lockout once with the address. (`P-4`)
-- Configuration errors read "configuration error: …" instead of "invalid
-  request: …". (`P-6`)
-- The first scheduled retention sweep waits 15 minutes (or one interval, if
-  shorter) after startup, so a restart with new rules leaves time to look at
-  `/admin/retention`. (`P-1`)
-- Admin page: own colours for *pending*, *flagged* and *disabled*; disabled
-  rows are dimmed; *prerelease* spelled out; Download moved behind the state
-  actions so the buttons stay in place, with Delete set apart; the
-  selection's Approve asks when an internalizer report does not match.
-  The focus ring on the selected segment of a segmented control is visible
-  again, the *active* badge meets AA contrast in the light theme, and tags are
-  larger on touch screens. (`D-1` to `D-3`, `D-8`, `D-14`, `T-5`)
-- Settings page: one *Approval* line instead of two that seemed to disagree,
-  and the preferred client by name. (`D-4`)
-- `yanuget --help` says that without a command it runs the server. (`D-10`)
-- Docs: the quick starts make a package to push if there is none, show the
-  restore from a second project, and say how to trust the certificate before
-  the first client command, including in the container and on macOS; the
-  HTTP route names the .NET 10 `NU1302` error. A troubleshooting row covers
-  the failed-sign-in lockout. (`L-1` to `L-3`, `L-12`, `K-10`, `P-4`)
-- The share check of an upload reads what the uploads of the whole push-key
-  group hold in one query, not one per feed. (`PERF-23`)
-- `quinn-udp` 0.5.16 replaces 0.5.15 in `Cargo.lock`, against
-  RUSTSEC-2026-0538 (its receive loop can spin after a truncated datagram).
-  Lockfile only: the crate is listed for reqwest's optional HTTP/3 support,
-  which YANuget does not enable, so it is not compiled into the server or
-  the internalizer and no released binary was exposed.
-- CI: the license and source check (`cargo deny`) and the SBOM run after a
-  failed `cargo audit` too. An open advisory used to skip them, so a pull
-  request merged while the audit was red had its new dependencies' licenses
-  and sources checked by nobody. The job still fails with the audit.
-- Documentation: the 0.10.0 upgrade note names the blank `[monitoring] token`
-  and the admin key for files of an approved version; troubleshooting covers
-  the data lock at startup and links the `403` for attached files to the
-  right section; the container recipes explain stopping the service by the
-  data lock; the architecture page's module map matches the source tree and
-  shows `yanuget-pkg`; `config check`'s list has the mirror proxy warning;
-  RELEASING.md has a step for ROADMAP.md.
-- Documentation: the Compose example and the minimal setup give `base_url`
-  the port clients reach, which a URL without it sent to 443; the systemd
-  section shows how to run `config check` and `yanuget admin` with the
-  unit's `secrets.env`; *Large packages* explains the free space an upload
-  needs and the share a single resumable upload is held to, and the `507`
-  row in troubleshooting says what to change for it; the limit on two
-  approving feeds with different admin keys is documented, with the way
-  round it; SECURITY.md lists the advisories a scan of a release reports
-  and why each is accepted; the README describes the three crates;
-  the nginx recipe says it needs `tls_enabled = false`; `--help` of
-  `yanuget feeds` and of the internalizer's `config check --offline` say
-  what they do. RELEASING.md asks for the **Upgrading** paragraph and for a
-  review of the audit ignores.
-- The release archives carry `Send-YanugetFile.ps1`, so a server on an
-  isolated network has the upload script that matches its version. The
-  documentation pointed at the copy on GitHub's `main`.
-- The flat container's version list, the version enumeration and a paged
-  registration index are built from the version list alone, and a
-  registration page reads only its own rows; each used to build the full row
-  of every version of the package. (`PERF-15`)
-- A mirror's listing refresh reads which versions the feed holds and which
-  were deleted from it in two queries, not two per upstream version, and the
-  cached upstream listing of a package is dropped once it is older than
-  `refresh_secs`. (`PERF-16`, `PERF-17`)
-- Upload temp files a previous run left are removed once at startup, not
-  once per feed. (`MNT-31`)
-- Tests: the real binary is run as a server to show that it holds the data
-  lock, that `restore` and `feeds rename` stop at it and that no second
-  server starts on the same data; a `pending-only` push is held to the
-  license policy of every feed holding the version, end to end. (`TEST-17`,
-  `TEST-18`)
-- Retention (the scheduled run, prune on push, the admin preview and "delete
-  now") reads only the columns its plan needs, and the scheduled run reads
-  200 package IDs per query instead of one query per ID. The daily blob sweep
-  reads which blobs are referenced in one query instead of counting each
-  blob. (`PERF-18`, `PERF-20`)
-- The background loops (inbox scan, retention, orphan and blob sweeps,
-  expired uploads) wait a full period after a run that overran it, instead of
-  running every tick they missed back to back. (`PERF-19`)
-- Creating a resumable upload, and resuming one whose hold lapsed, measures
-  the free space once instead of twice under the lock all creations share.
-- Library: code that uses `yanuget` as a library, rather than running the
-  server, has to change where it implements or builds these:
-  - `database::PackageDatabase` has nine new methods without a default:
-    `version_keys`, `find_versions_in`, `held_versions`,
-    `tombstoned_versions`, `feed_upload_bytes`, `retention_versions`,
-    `referenced_blobs`, `hand_over_symbol` and `stored_versions` (with the
-    new `database::VersionKey` and `database::RetentionVersion`), and
-    `set_upload_received` takes `held_since` as well.
-  - `retention::Candidate` has `id` and `version` in place of `package`.
-  - `migrate::MigrateOptions::min_free_disk_bytes` is gone:
-    `migrate::run_with_space` takes the guard that holds the reserve, and
-    `migrate::run` keeps none.
-  - `mirror::MirrorClient::set_min_free_disk_bytes` is gone: `set_space` is
-    the one way to give a client a reserve, and one without it holds none.
-  - `config::FilesConfig` has the new field `max_upload_space_percent`, and
-    `backup::BackupSummary` the new field `kept`; neither is
-    `#[non_exhaustive]`, so a struct literal without `..` needs them.
-
-  New, and compatible: `auth::ADMIN_KEY_HEADER`, `auth::offered_admin_keys`,
-  `is_key` on `ApiKeyAuth`, `ReadAuth` and `AdminAuth`,
-  `migrate::run_with_space`, `nuget::registration_is_paged` and
-  `nuget::registration_index_paged`, `ratelimit::FailedAuth`,
-  `retention::plan_for_rows`, `server::HTTP2_MAX_CONCURRENT_STREAMS`,
-  `space::Share`, `SpaceGuard::check_with`, `SpaceGuard::share_pool`,
-  `SpaceGuard::enforced`, `Reservation::counted_in` and
-  `web::sweep_stale_uploads`.
-- `yanuget-pkg` (still 0.1.0, not on crates.io yet) gains
-  `nupkg::extracted_name`, the name a NuGet client writes an entry to disk
-  under, and `error::error_chain`, which the server and the internalizer now
-  share. Its `Error::Io` prints the I/O error's own text, no longer
-  `I/O error: …`. `nupkg` refuses archives whose entry names collide once
-  percent-decoded and a root `.nuspec` that is one only before or after
-  decoding, and `rewrite` refuses a new name that would extract over an
-  encoded entry. (`SEC-42`, `SEC-50`)
-- Tests: every test that runs the `yanuget` binary starts it without the
-  caller's `YANUGET_*` variables and `RUST_LOG`. An exported
-  `YANUGET_DATA_DIR` used to send a test's `restore --force` or `migrate`
-  into that directory, and a `RUST_LOG` stricter than `info` made the server
-  tests time out after a minute. (`TEST-21`, `TEST-22`)
-- Tests: the real server is stopped with SIGTERM, idle and with a push still
-  arriving: it exits 0, by the grace period at the latest, and lets go of the
-  data lock. `yanuget admin` and `yanuget backup` run as commands against a
-  running server. A resumable upload's hash is rebuilt from its partial file
-  after a restart, and expired uploads are swept. Bulk copy and move are held
-  to the target feed's license policy. Backup and restore are covered with
-  attached files and symbols. The internalizer's refusal of an https-to-http
-  redirect and its resolver behind `allow_private_hosts` have tests of their
-  own. (`TEST-24` to `TEST-29`)
-- CI: the prelude's end-to-end test fails instead of skipping itself when
-  `pwsh` is missing (`YANUGET_REQUIRE_PWSH`), and the job prints the
-  PowerShell version it ran with. (`TEST-23`)
-- Unused dependencies (`tower`, `futures-util`, `quick-xml`, `mime`, and
-  `flate2` in the internalizer) and sqlx's default features (its query macros
-  and the MySQL and Postgres drivers) are gone from the build; `Cargo.lock`
-  lists 340 packages instead of 384. `rsa` is no longer in it, so `cargo
-  audit` no longer ignores RUSTSEC-2023-0071. (`MNT-34`)
-- CI: the weekly run fails once an sqlx release accepts the `libsqlite3-sys`
-  that fixes RUSTSEC-2026-0459, so the ignore does not outlive its reason. A
-  release does not run that check, one started by hand included, so the fix
-  arriving upstream cannot stop it. (`CI-22`, `DEP-14`)
-- The release publishes and attests only its own artifacts (`yanuget-*`: the
-  archives and the SBOM), whatever else the CI run it calls uploads, and stops
-  when an archive or the SBOM is missing rather than publishing without it.
-- Tests: every end-to-end test talks to its servers through one client that
-  takes no proxy from the environment, and the binary is started without
-  `HTTP(S)_PROXY`. Behind a proxy whose `NO_PROXY` leaves out loopback, the
-  requests went to the proxy and the tests failed. The internalizer's refusal
-  of an https-to-http redirect is tested on the path every redirect takes.
-  (`TEST-30`, `TEST-27`)
-- Documentation: the example configuration and the architecture page describe
-  `files.max_upload_space_percent` per push key; *Rate limiting* says what a
-  reverse proxy with a Basic login of its own does to `max_failed_auth`; the
-  resumable upload section says how to run the unsigned `Send-YanugetFile.ps1`
-  under `RemoteSigned` (`Unblock-File`, after checking `SHA256SUMS`);
-  SECURITY.md's *Known advisories* says which advisory CI still ignores; the
-  README of `yanuget-pkg` lists all its modules; RELEASING.md asks to merge
-  changelog entries a later fix superseded, to list the library's changes, and
-  to decide the version of `yanuget-pkg`. (`DOC-28`, `DOC-31` to `DOC-34`,
-  `DEP-24`)
+- A push that waits for approval, was flagged by the license policy or
+  pruned older versions answers with an `X-NuGet-Warning` the clients print;
+  `409` and CLI messages say what can be done (`--skip-duplicate`, `1.0.1`,
+  which feed and the whole delete command, which license setting to change,
+  where a refused admin key came from). (`P-2`, `P1-5`, `P1-10`, `P1-11`,
+  `D1-12`, `P2-5` to `P2-10`, `D2-9`, `P3-3`, `P3-9`, `P3-10`, `D3-9`,
+  `T3-4`)
+- A lockout gets its own `429` message, a page for browsers and one log line
+  with the address; ignored `X-Forwarded-*` headers are warned about per
+  address. (`P-4`, `T1-1`, `P1-2`, `P1-3`, `T1-6`, `T1-8`, `T2-7`, `D2-12`)
+- Configuration errors read "configuration error: …"; refused connections at
+  `max_connections` are logged once, then counted per minute. (`P-6`, `T1-5`,
+  `T1-7`)
+- Admin and settings pages: "push key" throughout, colours per state, a focus
+  ring, AA contrast. `yanuget --help` says that without a command it runs the
+  server. (`D-1` to `D-4`, `D-8`, `D-10`, `D-14`, `T-5`, `D1-2`, `D1-9`)
+- Faster flat container, registration, mirror refresh, retention and sweeps;
+  fewer dependencies. The release archives carry `Send-YanugetFile.ps1`.
+  (`PERF-15` to `PERF-20`, `PERF-23`, `MNT-31`, `MNT-34`)
+- Documentation: quick starts that run in Windows PowerShell 5.1, stay on
+  this machine and clean up; Chocolatey next; certificate trust per system;
+  plain HTTP; production variants; testing a backup. (`L-1` to `L-3`,
+  `L-12`, `K-10`, `L1-2` to `L1-5`, `L1-7`, `L1-9` to `L1-12`, `P1-8`,
+  `K1-9`, `L2-1`, `L2-3` to `L2-6`, `L2-10`, `D2-13`, `DOC-28`, `DOC-31` to
+  `DOC-34`, `DEP-24`, `L3-1` to `L3-3`, `L3-7`, `L3-9`, `L3-10`)
+- CI and tests: the macOS check is advisory. (`K1-2`, `TEST-17`, `TEST-18`,
+  `TEST-21` to `TEST-30`)
+- **Library**, breaking: `PackageDatabase` has nine new required methods;
+  `set_upload_received`, `retention::Candidate`, the free-space settings of
+  `migrate` and `MirrorClient`, `config_check`, `ui::DashboardView` and
+  several structs and enums changed. `yanuget-pkg`'s `Error::Io` no longer
+  prefixes `I/O error: `.
 
 ## [0.10.0] — 2026-11-04
 
@@ -1444,7 +1229,8 @@ Beyond the defaults:
 - Symbol downloads require read authorisation and resolve to a package the
   requester is allowed to see.
 
-[Unreleased]: https://github.com/thoscut/yanuget/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/thoscut/yanuget/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/thoscut/yanuget/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/thoscut/yanuget/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/thoscut/yanuget/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/thoscut/yanuget/compare/v0.7.0...v0.8.0

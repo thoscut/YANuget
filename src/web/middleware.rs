@@ -201,9 +201,58 @@ pub(super) fn apply_global_layers(router: Router, layers: GlobalLayers) -> Route
     // Outermost: drop forwarding headers from peers that are not trusted
     // proxies, so nothing downstream can be steered by a spoofed value.
     router.layer(axum::middleware::from_fn_with_state(
-        layers.trusted_proxies,
+        ForwardFilter {
+            trusted: layers.trusted_proxies,
+            warned: Arc::new(ForwardWarnings::default()),
+        },
         filter_forwarded_headers,
     ))
+}
+
+/// The state of [`filter_forwarded_headers`].
+#[derive(Clone)]
+struct ForwardFilter {
+    trusted: Arc<TrustedProxies>,
+    /// The addresses the warning about ignored forwarding headers was
+    /// logged for.
+    warned: Arc<ForwardWarnings>,
+}
+
+/// Which peers the warning about ignored forwarding headers was logged for:
+/// once per address and hour, for at most [`Self::MAX`] addresses an hour.
+///
+/// Once per process (as it was) let any client that sent `X-Forwarded-For`
+/// after the start use the warning up, and a proxy misconfigured later went
+/// unreported (`T2-7`). The cap keeps a client with many addresses from
+/// filling the log.
+#[derive(Default)]
+struct ForwardWarnings {
+    state: std::sync::Mutex<ForwardWarned>,
+}
+
+#[derive(Default)]
+struct ForwardWarned {
+    /// When the current hour began; `None` before the first warning.
+    since: Option<std::time::Instant>,
+    peers: std::collections::HashSet<std::net::IpAddr>,
+}
+
+impl ForwardWarnings {
+    const MAX: usize = 16;
+    const PERIOD: Duration = Duration::from_secs(3600);
+
+    /// Whether to log the warning for `peer` now, recording that it was.
+    fn should_warn(&self, peer: std::net::IpAddr, now: std::time::Instant) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state
+            .since
+            .is_none_or(|since| now.saturating_duration_since(since) >= Self::PERIOD)
+        {
+            state.since = Some(now);
+            state.peers.clear();
+        }
+        state.peers.len() < Self::MAX && state.peers.insert(peer)
+    }
 }
 
 /// Strip `X-Forwarded-*`/`X-Real-IP`/`Forwarded` unless the connection peer is a
@@ -213,8 +262,16 @@ pub(super) fn apply_global_layers(router: Router, layers: GlobalLayers) -> Route
 /// `into_make_service_with_connect_info`) has no peer to vouch for it, so its
 /// forwarding headers are dropped too — failing closed rather than trusting an
 /// unknown sender.
+///
+/// A reverse proxy that `trusted_proxies` does not list is a quiet failure:
+/// every client behind it shares one rate limit and one failed sign-in budget,
+/// so one CI job with an old key locks everyone out. So the first request from
+/// a known peer whose `X-Forwarded-For`, `-Proto` or `-Host` is dropped logs a
+/// warning, once per address and hour (see [`ForwardWarnings`]), and every
+/// such request is marked
+/// [`proxy::ForwardingIgnored`] for the lockout's log line.
 async fn filter_forwarded_headers(
-    State(trusted): State<Arc<TrustedProxies>>,
+    State(filter): State<ForwardFilter>,
     mut req: Request,
     next: axum::middleware::Next,
 ) -> Response {
@@ -222,11 +279,30 @@ async fn filter_forwarded_headers(
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
-    let trust = peer.is_some_and(|ip| trusted.trusts(ip));
+    let trust = peer.is_some_and(|ip| filter.trusted.trusts(ip));
     if !trust {
         let headers = req.headers_mut();
+        let proxied = proxy::PROXY_SET_HEADERS
+            .iter()
+            .any(|name| headers.contains_key(*name));
         for name in proxy::FORWARDED_HEADERS {
             headers.remove(name);
+        }
+        if let Some(peer) = peer.filter(|_| proxied) {
+            req.extensions_mut().insert(proxy::ForwardingIgnored);
+            if filter
+                .warned
+                .should_warn(peer.to_canonical(), std::time::Instant::now())
+            {
+                tracing::warn!(
+                    "requests from {} carry X-Forwarded-* headers, but trusted_proxies \
+                     does not list that address, so they are ignored: if it is a reverse \
+                     proxy, all its clients share one rate limit and sign-in budget, and \
+                     URLs are built from its Host. List it in trusted_proxies if it is \
+                     yours. (Logged once an hour for each address.)",
+                    peer.to_canonical()
+                );
+            }
         }
     }
     adopt_authority_as_host(&mut req);
@@ -397,7 +473,7 @@ pub(super) async fn gated_feed_headers(request: Request, next: axum::middleware:
 
 /// Whether the request asked for JSON and not for HTML. Browsers put
 /// `text/html` in every navigation's and form post's `Accept`.
-fn wants_json_only(headers: &axum::http::HeaderMap) -> bool {
+pub(super) fn wants_json_only(headers: &axum::http::HeaderMap) -> bool {
     let accept = headers
         .get_all(header::ACCEPT)
         .iter()
@@ -493,4 +569,31 @@ pub(super) async fn html_errors(
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
     Response::from_parts(parts, axum::body::Body::from(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::IpAddr;
+    use std::time::Instant;
+
+    /// `T2-7`: the warning about ignored forwarding headers is logged for
+    /// each address, so one client cannot use it up for a proxy that comes
+    /// later; at most `MAX` addresses an hour, and again after the hour.
+    #[test]
+    fn ignored_forwarding_is_warned_about_per_address_and_hour() {
+        let warnings = ForwardWarnings::default();
+        let start = Instant::now();
+        let ip = |n: u8| IpAddr::from([10, 0, 0, n]);
+        assert!(warnings.should_warn(ip(1), start));
+        assert!(!warnings.should_warn(ip(1), start));
+        assert!(warnings.should_warn(ip(2), start), "a second address");
+        for n in 3..=ForwardWarnings::MAX as u8 {
+            assert!(warnings.should_warn(ip(n), start));
+        }
+        assert!(!warnings.should_warn(ip(100), start), "past the cap");
+        let later = start + ForwardWarnings::PERIOD;
+        assert!(warnings.should_warn(ip(1), later), "an hour later");
+        assert!(warnings.should_warn(ip(100), later));
+    }
 }

@@ -95,6 +95,7 @@ pub(super) async fn replace_pending_version(
     m: &Membership,
     drop_files: bool,
     others: &[(String, crate::policy::PolicyOutcome)],
+    nameable: &[String],
 ) -> Result<Vec<crate::database::PackageFile>> {
     let mut tx = db.write_tx().await?;
     let approved: Vec<String> = sqlx::query_scalar(
@@ -130,8 +131,14 @@ pub(super) async fn replace_pending_version(
         .collect();
     if let Some((feed, outcome)) = verdicts.iter().find(|(_, o)| !o.allowed) {
         let why = outcome.violation.as_deref().unwrap_or("license policy");
+        // `T3-4`: a feed the pusher may not read is not named (`P2-6`).
+        let where_ = if nameable.iter().any(|n| n == feed) {
+            format!("feed '{feed}'")
+        } else {
+            "another feed".to_string()
+        };
         return Err(Error::PolicyViolation(format!(
-            "{why} in feed '{feed}', which holds this version too"
+            "{why} in {where_}, which holds this version too"
         )));
     }
     replace_rows(&mut tx, p, m).await?;

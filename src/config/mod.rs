@@ -222,6 +222,10 @@ impl Config {
         };
         config.apply_env()?;
         config.validate()?;
+        // Validated above; stored in the form clients are given.
+        if let Some(base) = config.base_url.take() {
+            config.base_url = Some(validate::base_url(&base)?);
+        }
         Ok(config)
     }
 
@@ -508,6 +512,105 @@ mod tests {
         assert!(c.max_package_size_bytes.is_none()); // unlimited by default
         assert_eq!(c.allow_overwrite, OverwriteMode::Disabled);
         assert_eq!(c.storage_path(), PathBuf::from("./data/packages"));
+    }
+
+    #[test]
+    fn base_url_must_be_an_http_url_a_path_can_follow() {
+        let with = |base: &str| {
+            Config {
+                base_url: Some(base.into()),
+                ..Config::default()
+            }
+            .validate()
+        };
+        for good in [
+            "https://nuget.example.com",
+            "https://nuget.example.com/",
+            "http://nuget.example.com:8080/nuget",
+        ] {
+            assert!(with(good).is_ok(), "{good}");
+        }
+        for (bad, why) in [
+            ("nuget.example.com", "not an absolute URL"),
+            ("nuget.example.com:8080", "not an absolute URL"),
+            ("ftp://x", "only http:// and https://"),
+            ("https://nuget.example.com/nuget?x=1", "a query"),
+            ("https://nuget.example.com/#top", "a fragment"),
+            ("https://ci:secret@nuget.example.com", "credentials"),
+        ] {
+            let err = with(bad).unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{bad}: {err}");
+            assert!(err.to_string().contains(why), "{bad}: {err}");
+            assert!(!err.to_string().contains("secret"), "{err}");
+        }
+    }
+
+    /// `T2-2`: what was checked trimmed is used trimmed, and encoded: a
+    /// space pasted into `.env` reached every URL in the service index.
+    #[test]
+    fn base_url_is_used_as_it_was_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("yanuget.toml");
+        for (written, used) in [
+            (
+                " https://NuGet.example.com/a b/ ",
+                "https://nuget.example.com/a%20b",
+            ),
+            ("https://nuget.example.com/", "https://nuget.example.com"),
+            (
+                "http://nuget.example.com:8080/nuget",
+                "http://nuget.example.com:8080/nuget",
+            ),
+        ] {
+            std::fs::write(&path, format!("base_url = {written:?}\n")).unwrap();
+            let c = Config::load(Some(path.to_str().unwrap())).unwrap();
+            assert_eq!(c.base_url.as_deref(), Some(used), "{written:?}");
+        }
+    }
+
+    #[test]
+    fn the_mirror_upstream_and_proxy_must_be_http_urls() {
+        let mirror = |upstream: &str, proxy: Option<&str>| MirrorConfig {
+            enabled: true,
+            upstream: upstream.into(),
+            proxy: proxy.map(str::to_string),
+            ..MirrorConfig::default()
+        };
+        assert!(mirror("https://api.nuget.org/v3/index.json", None)
+            .validate()
+            .is_ok());
+        // Credentials in the URL are how some upstreams authenticate.
+        assert!(mirror(
+            "https://ci:tok@pkgs.example/_auth/x/v3/index.json?code=1",
+            Some("http://proxy:3128")
+        )
+        .validate()
+        .is_ok());
+        for (upstream, proxy, why) in [
+            ("ftp://example.com/v3/index.json", None, "ftp://"),
+            ("example.com/v3/index.json", None, "not an absolute URL"),
+            (
+                "https://api.nuget.org/v3/index.json",
+                Some("socks5://proxy:1080"),
+                "mirror proxy",
+            ),
+        ] {
+            let err = mirror(upstream, proxy).validate().unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{err}");
+            assert!(err.to_string().contains(why), "{err}");
+        }
+        // Reported when the feeds are resolved, which `config check` does.
+        let config = Config {
+            feeds: vec![FeedConfig {
+                name: "mirror".into(),
+                mirror: mirror("ftp://example.com/v3/index.json", None),
+                ..Default::default()
+            }],
+            ..Config::default()
+        };
+        let err = config.resolved_feeds().unwrap_err().to_string();
+        assert_eq!(err.matches("configuration error").count(), 1, "{err}");
+        assert!(err.contains("feed mirror: mirror upstream"), "{err}");
     }
 
     #[test]
@@ -866,7 +969,7 @@ mod tests {
         )
         .unwrap();
         let err = config.resolved_feeds().unwrap_err().to_string();
-        assert!(err.contains("\"up\"") && err.contains("token"), "{err}");
+        assert!(err.contains("feed up:") && err.contains("token"), "{err}");
     }
 
     /// Apply `vars` as the environment on top of `config`.

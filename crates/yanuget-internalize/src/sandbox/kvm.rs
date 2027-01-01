@@ -1,6 +1,6 @@
 //! The KVM backend: a Windows Server Core guest under QEMU, restored from the
 //! capture image's saved state onto a throwaway overlay, with no network
-//! device. The runner itself is `INT-15` in ROADMAP.md; until it lands this
+//! device. The runner itself is `INT-15` in the crate's PLAN.md; until it lands this
 //! backend checks its host and refuses every capture.
 
 use std::path::{Path, PathBuf};

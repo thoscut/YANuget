@@ -867,9 +867,22 @@ pub struct Report {
 pub struct RetentionState {
     running: tokio::sync::Mutex<()>,
     last: std::sync::Mutex<Option<Report>>,
+    /// When the scheduled sweep runs next; `None` without one.
+    next: std::sync::Mutex<Option<Timestamp>>,
 }
 
 impl RetentionState {
+    /// When the scheduled sweep runs next, if there is one.
+    pub fn next(&self) -> Option<Timestamp> {
+        *self.next.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record when the scheduled sweep runs next, for the admin page: the
+    /// first one comes minutes after startup, which "every 24 h" hides.
+    pub fn set_next(&self, at: Option<Timestamp>) {
+        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+
     /// The last finished cleanup, if any ran since the server started.
     pub fn last(&self) -> Option<Report> {
         *self.last.lock().unwrap_or_else(|e| e.into_inner())

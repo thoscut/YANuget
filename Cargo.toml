@@ -1,12 +1,11 @@
 [package]
 name = "yanuget"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 rust-version = "1.94"
 description = "YANuget — Yet Another NuGet server. A fast, streaming NuGet V3 server written in Rust, reimplementing BaGetter."
 license = "MIT"
 repository = "https://github.com/thoscut/yanuget"
-homepage = "https://github.com/thoscut/yanuget"
 documentation = "https://docs.rs/yanuget"
 readme = "README.md"
 keywords = ["nuget", "server", "package", "registry"]
@@ -15,8 +14,9 @@ default-run = "yanuget"
 
 # The published crate is the source needed to build the server, nothing else.
 # `site/` is generated (and gitignored, so excluded anyway); this keeps CI
-# config and the end-to-end script out of every download.
-exclude = [".github/", "scripts/", "site/"]
+# config, the end-to-end script and the archived review reports out of every
+# download.
+exclude = [".github/", "scripts/", "site/", "reviews/"]
 
 [workspace]
 members = [".", "crates/yanuget-pkg", "crates/yanuget-internalize"]
@@ -82,6 +82,8 @@ tempfile = "3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls", "http2"] }
 # The tests gzip and gunzip bodies (compressed responses, mirrored feeds).
 flate2 = "1"
+# A paused clock (`start_paused`), for tests of what happens over time.
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 opt-level = 3

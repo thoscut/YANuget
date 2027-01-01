@@ -53,7 +53,7 @@ font-variant-numeric:tabular-nums}\
 a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:.2em}\
 a:hover{background:var(--hivis);color:var(--onhivis);text-decoration:none;\
 -webkit-box-decoration-break:clone;box-decoration-break:clone}\
-a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--focus);outline-offset:2px}\
+a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,pre:focus-visible{outline:3px solid var(--focus);outline-offset:2px}\
 .vh{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}\
 .skip{position:absolute;left:-999px;top:0;z-index:10;padding:10px 14px;background:var(--hivis);color:var(--onhivis);font-weight:700}\
 .skip:focus{left:0}\
@@ -63,7 +63,7 @@ header .wrap{display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px;paddin
 .logo{display:inline-flex;align-items:center;gap:10px;font-size:21px;font-weight:800;letter-spacing:-.01em;text-decoration:none}\
 .logo:hover{background:none;color:inherit}\
 .logo .box{fill:none;stroke:currentColor;stroke-width:3}.logo .tape{fill:var(--hivis)}\
-form.search{flex:1 1 300px;display:flex;gap:8px}\
+form.search{flex:1 1 300px;display:flex;gap:8px;min-width:0}\
 input[type=search]{flex:1;min-width:0;padding:9px 14px;border-radius:6px;border:2px solid var(--ctl);\
 background:var(--floor);color:var(--ink);font-size:16px;min-height:44px}\
 input[type=search]:focus{border-color:var(--ink)}\
@@ -82,13 +82,17 @@ h1.title{margin:0 0 6px;font-size:30px;font-weight:800;letter-spacing:-.01em;ove
 h2{margin:0 0 10px;font-size:19px;font-weight:750}\
 .card{margin:0 0 36px}\
 .meta,.muted{color:var(--pencil)}.meta{font-size:14px}\
-.crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil)}\
+.crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil);overflow-wrap:anywhere}\
+.muted code{overflow-wrap:anywhere}\
 .bar{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px;margin:0 0 16px}\
 .bar h1{margin:0}\
 .sort{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;font-size:15px;color:var(--pencil)}\
-.seg{display:inline-flex;border:2px solid var(--ink);border-radius:6px;overflow:hidden;background:var(--stock);color:var(--ink)}\
-.seg a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;font-weight:700;text-decoration:none}\
+.seg{display:inline-flex;max-width:100%;border:2px solid var(--ink);border-radius:6px;background:var(--stock);color:var(--ink)}\
+.seg a{display:inline-flex;align-items:center;min-height:40px;padding:0 14px;font-weight:700;text-decoration:none;white-space:nowrap}\
+.seg a:first-child{border-radius:4px 0 0 4px}.seg a:last-child{border-radius:0 4px 4px 0}\
 .seg a+a{border-left:2px solid var(--ink)}\
+@media(max-width:560px){.seg{display:flex;flex-wrap:wrap;gap:6px;border:0;background:none}\
+.seg a,.seg a+a{border:2px solid var(--ink);border-radius:6px;background:var(--stock)}}\
 .seg a[aria-current]{background:var(--ink);color:var(--stock)}\
 .seg a:focus-visible{outline-offset:-6px}\
 .seg a[aria-current]:focus-visible{outline-color:var(--stock)}\
@@ -117,11 +121,11 @@ a.tag{text-decoration:none}a.tag:hover{border-color:var(--ink)}\
 color:var(--pencil);font-size:12px;font-weight:700;line-height:18px;vertical-align:.15em;white-space:nowrap}\
 .badge.pre{color:var(--warn);border-style:dashed}\
 .badge.pin{color:var(--ink)}\
-.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}\
+.badge.pend{color:var(--warn)}.badge.flag{color:var(--dangerfg)}.badge.un{border-style:dotted}.badge.off{text-decoration:line-through}\
 .atbl tr.off td:not(:last-child){color:var(--pencil)}\
 .doomed{color:var(--dangerfg)}\
 .notice{margin:0 0 24px;padding:12px 16px;background:var(--stock);border:2px solid var(--ink);border-radius:8px;font-weight:600}\
-.notice.warn{border-color:var(--warn)}\
+.notice.warn{border-color:var(--warn)}.notice code{overflow-wrap:anywhere}\
 .run{margin:18px 0 0}\
 .badge.ok{color:var(--ok)}\
 .grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:0 40px}\
@@ -157,8 +161,11 @@ pre{margin:8px 0 0;padding:12px 14px;overflow:auto;background:var(--code);border
 code{font-family:'Cascadia Mono','Cascadia Code',Consolas,ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.93em}\
 pre code{font-size:inherit}\
 .install pre,.steps pre{white-space:pre-wrap;overflow-wrap:break-word}\
+.steps .ln{display:inline-block;width:100%;padding-left:2ch;text-indent:-2ch}\
 .install .primary pre{background:var(--stock);border:2px solid var(--ink)}\
 .nw{white-space:nowrap}\
+@media(max-width:360px){.steps .nw{white-space:normal}}\
+.unit{display:none}\
 .attached{margin:0;padding:0;list-style:none;border-top:2px solid var(--ink)}\
 .attached li{padding:10px 0;border-bottom:1px solid var(--rule)}\
 .attached .id{font-weight:700;text-decoration:none}\
@@ -170,7 +177,7 @@ pre code{font-size:inherit}\
 .primary .copy{background:var(--hivis);color:var(--onhivis)}\
 .versions{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto;border-top:2px solid var(--ink)}\
 .versions li{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 2px 0 14px;border-bottom:1px solid var(--rule);font-size:15px}\
-.versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--hivis)}\
+.versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--ink)}\
 .versions a{display:inline-flex;align-items:center;min-height:42px;font-weight:600;text-decoration:none}\
 .versions a[aria-current]{font-weight:800}\
 .readme{padding:22px 26px;background:var(--stock);border:1px solid var(--rule);border-radius:6px;\
@@ -192,7 +199,7 @@ border:3px solid var(--ink);border-radius:14px;overflow:hidden}\
 @media(max-width:760px){.lists{grid-template-columns:1fr;gap:28px}}\
 .rank{list-style:none;margin:0;padding:0;border-top:2px solid var(--ink)}\
 .rank li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;padding:9px 0;border-bottom:1px solid var(--rule)}\
-.rank li>a,.rank .id{font-weight:600;text-decoration:none;overflow-wrap:anywhere}\
+.rank li>a,.rank .id{font-weight:600;text-decoration:none;overflow-wrap:anywhere}.rank a.feed{text-decoration:underline}\
 .pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:24px 0 0}\
 .btn{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 16px;background:var(--stock);\
 border:2px solid var(--ink);border-radius:6px;font-weight:700;text-decoration:none}\
@@ -215,7 +222,7 @@ width:40px;height:40px;border-radius:6px;background:var(--hivis);color:var(--onh
 .steps h2{align-self:center;margin:0;font-size:18px}\
 .empty{max-width:62ch;padding:16px 0 40px}\
 .empty h1.title{font-size:36px}\
-.scroll{overflow-x:auto}\
+.scroll{overflow-x:auto}.plan .id{overflow-wrap:anywhere}\
 .atbl{width:100%;border-collapse:collapse;border-top:2px solid var(--ink)}\
 .atbl th,.atbl td{padding:10px 14px 10px 0;border-bottom:1px solid var(--rule);text-align:left;font-size:15px;vertical-align:middle}\
 .atbl th{color:var(--pencil);font-size:14px;font-weight:600}\
@@ -239,9 +246,9 @@ background:var(--stock);border:2px solid var(--ink);border-radius:10px}\
 .vers thead th{padding:0 0 0 6px;border:0}.vers thead th:not(.pick){display:none}\
 .vers tbody tr{display:grid;grid-template-columns:2.75em minmax(0,1fr) auto auto;align-items:center;gap:10px 10px;\
 padding:12px 0;border-bottom:1px solid var(--rule)}\
-.vers td{padding:0;border:0}.vers td:last-child{grid-column:2/-1}\
+.vers td{padding:0;border:0}.vers td:last-child{grid-column:2/-1}.vers .unit{display:inline}\
 .plan thead{display:none}.plan tbody tr{display:block;padding:10px 0;border-bottom:1px solid var(--rule)}\
-.plan td{display:inline;padding:0 10px 0 0;border:0}.plan td:nth-child(4){display:block;padding:2px 0}\
+.plan td{display:inline;padding:0 10px 0 0;border:0}.plan td:first-child,.plan td:nth-child(4){display:block;padding:2px 0}\
 .bulk .to{flex-basis:100%;padding-left:0;border-left:0}.bulk .danger{margin-left:0}}\
 .title+.card{margin-top:22px}\
 .bulk .danger{margin-left:auto}\
@@ -280,9 +287,14 @@ focusable=\"false\"><rect class=\"tape\" x=\"10\" y=\"1.5\" width=\"6\" height=\
 /// attribute is read off the button that submitted first, because the admin
 /// page's selection form has a Delete button beside harmless ones.
 ///
-/// The rest is the admin selection: a "select every version" box (hidden
-/// without JavaScript, where it could do nothing), and a note instead of a
-/// round trip when an action is chosen with nothing selected.
+/// Then the admin selection: a "select every version" box (hidden without
+/// JavaScript, where it could do nothing), and a note instead of a round trip
+/// when an action is chosen with nothing selected.
+///
+/// Last, the notice after an admin action (`id="done"`): the focus moves to
+/// it, so a screen reader reads it out (a live region stays silent about
+/// what is there on load), and the query that asked for it leaves the
+/// address, so a reload or the Back button does not repeat it.
 pub(super) const COPY_SCRIPT_BODY: &str = "if(navigator.clipboard)\
 document.querySelectorAll('.copy').forEach(function(b){b.hidden=false});\
 document.querySelectorAll('.all').forEach(function(a){a.hidden=false});\
@@ -301,7 +313,9 @@ var f=e.target,s=e.submitter;\
 if(f.id==='bulk'&&!document.querySelector('input[name=v]:checked')){e.preventDefault();\
 var n=document.getElementById('bulk-note');if(n)n.textContent='Select at least one version first.';return}\
 var m=(s&&s.getAttribute('data-confirm'))||(f.getAttribute&&f.getAttribute('data-confirm'));\
-if(m&&!confirm(m))e.preventDefault()});";
+if(m&&!confirm(m))e.preventDefault()});\
+var d=document.getElementById('done');\
+if(d){d.focus();history.replaceState(null,'',location.pathname)}";
 
 /// The `Content-Security-Policy` served with every gallery/admin page.
 ///
@@ -332,7 +346,10 @@ fn csp_hash(content: &str) -> String {
     )
 }
 
-/// The running server's version, shown in every page's footer.
+/// The running server's version, shown in every page's footer. The release
+/// alone, deliberately not [`crate::VERSION`]: the footer is on public pages
+/// (a `401` included), and a commit would tell anyone which exact build runs.
+/// `--version`, the banner, `/health/status` and backups name the commit.
 pub(super) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What the shared chrome needs to know about the page it wraps.
@@ -465,7 +482,7 @@ pub fn error_page(
         ),
         StatusCode::UNAUTHORIZED => (
             "Sign-in required",
-            "This feed requires credentials to browse. Use the API key configured \
+            "This feed requires credentials to browse. Use the read key configured \
              for reading it.",
         ),
         StatusCode::BAD_REQUEST => (
@@ -515,9 +532,78 @@ pub fn error_page(
     )
 }
 
+/// The page a browser gets when the rate limiter refuses it, which happens
+/// before any feed is chosen: so it has the feed-less chrome of the root page,
+/// and says how long the refusal lasts. A lockout says that the right key is
+/// refused too: someone who just mistyped the admin password would otherwise
+/// type the right one, see it refused, and doubt the key itself.
+///
+/// Like [`error_page`] it offers a way back (`D2-12`): with no feed chosen,
+/// to the start page.
+pub fn throttled_page(refusal: crate::ratelimit::Refusal, retry_after: u64) -> String {
+    use crate::ratelimit::Refusal;
+    let seconds = format!(
+        "{retry_after} second{}",
+        super::format::plural(i64::try_from(retry_after).unwrap_or(i64::MAX))
+    );
+    let (heading, detail) = match refusal {
+        Refusal::LockedOut => (
+            "Too many wrong keys",
+            format!(
+                "This address sent too many wrong keys or passwords. For the next \
+                 {seconds} every key is refused, the right one included. If \
+                 you just mistyped, wait and try again; otherwise look for a client or \
+                 script still using an old key."
+            ),
+        ),
+        Refusal::TooManyRequests => (
+            "Too many requests",
+            format!(
+                "This address sent more requests than the server allows in a short \
+                 time. Try again in {seconds}."
+            ),
+        ),
+    };
+    let body = format!(
+        "<div class=\"empty\"><h1 class=\"title\">{heading}</h1>\
+         <p>{detail}</p>\
+         <p><a href=\"/\">Back to the start page</a></p>\
+         <p class=\"muted\">HTTP 429</p></div>"
+    );
+    layout_with_chrome(
+        &UrlBuilder::new(""),
+        &format!("{heading} \u{2014} YANuget"),
+        "",
+        Nav::default(),
+        &body,
+        Chrome::Root,
+        "",
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `P1-3`: a browser locked out by a mistyped password learns that the
+    /// right one is refused too, and for how long.
+    #[test]
+    fn the_lockout_page_says_the_right_key_is_refused_too() {
+        use crate::ratelimit::Refusal;
+        let page = throttled_page(Refusal::LockedOut, 42);
+        assert!(page.contains("For the next 42 seconds"), "{page}");
+        assert!(page.contains("the right one included"), "{page}");
+        let page = throttled_page(Refusal::TooManyRequests, 7);
+        assert!(page.contains("Try again in 7 seconds"), "{page}");
+        // `D2-12`: one second is singular, and the page has a way back.
+        let page = throttled_page(Refusal::LockedOut, 1);
+        assert!(page.contains("For the next 1 second every key"), "{page}");
+        assert!(
+            page.contains("<a href=\"/\">Back to the start page</a>"),
+            "{page}"
+        );
+    }
+
     use crate::config::Config;
     use crate::web::ui::fixtures::{feed_ctx, page_of, sample, view};
     use crate::web::ui::gallery::gallery_page;
@@ -549,6 +635,58 @@ mod tests {
         assert!(!admin.contains("for reading"), "{admin}");
         let read = error_page(&urls, StatusCode::UNAUTHORIZED, false, false, None);
         assert!(read.contains("for reading"), "{read}");
+    }
+
+    /// `D1-1`, `D1-10`, `D1-11`: the search form may shrink below its
+    /// content (at 320 px its button stuck out by 20 px), long ids in
+    /// breadcrumbs and hints wrap, and the selected version is marked in a
+    /// colour with contrast on the light page (the yellow bar had 1.46:1).
+    #[test]
+    fn narrow_screens_and_light_pages_keep_their_contrast_and_width() {
+        assert!(STYLE.contains("form.search{flex:1 1 300px;display:flex;gap:8px;min-width:0}"));
+        assert!(STYLE.contains(
+            ".crumbs{margin:0 0 12px;font-size:14px;color:var(--pencil);overflow-wrap:anywhere}"
+        ));
+        assert!(STYLE.contains(".muted code{overflow-wrap:anywhere}"));
+        // `D3-1`, `D3-2`: at 320 px a notice's code wraps inside its box, a
+        // first-run step shows its last option instead of scrolling it out
+        // of sight, and a scrolling code block, which Chromium puts in the
+        // tab order, gets the same 3 px ring as every other stop.
+        assert!(STYLE.contains(".notice code{overflow-wrap:anywhere}"));
+        assert!(STYLE.contains("@media(max-width:360px){.steps .nw{white-space:normal}}"));
+        assert!(STYLE.contains(
+            "select:focus-visible,pre:focus-visible{outline:3px solid var(--focus);\
+             outline-offset:2px}"
+        ));
+        assert!(STYLE.contains(
+            ".versions li.sel{background:var(--stock);box-shadow:inset 6px 0 0 var(--ink)}"
+        ));
+    }
+
+    /// `D2-1`: a filter's segments wrap on a narrow screen instead of being
+    /// cut off (at 320 px "Disabled (n)" lost its count), and none breaks
+    /// inside its label. `D2-2`: a long id in the retention plan wraps, and
+    /// the version stands below it. `D2-3`, `D2-5`: the notice after an
+    /// admin action takes the focus and leaves the address.
+    #[test]
+    fn filters_wrap_on_narrow_screens_and_notices_take_the_focus() {
+        let seg = STYLE
+            .split(".seg{")
+            .nth(1)
+            .and_then(|rule| rule.split('}').next())
+            .expect("a .seg rule");
+        assert!(!seg.contains("overflow"), "{seg}");
+        assert!(STYLE.contains("text-decoration:none;white-space:nowrap}"));
+        assert!(STYLE.contains(
+            "@media(max-width:560px){.seg{display:flex;flex-wrap:wrap;gap:6px;border:0;\
+             background:none}"
+        ));
+        assert!(STYLE.contains(".plan .id{overflow-wrap:anywhere}"));
+        assert!(STYLE.contains(".plan td:first-child,.plan td:nth-child(4){display:block"));
+        assert!(COPY_SCRIPT_BODY.ends_with(
+            "var d=document.getElementById('done');\
+             if(d){d.focus();history.replaceState(null,'',location.pathname)}"
+        ));
     }
 
     #[test]
@@ -654,7 +792,7 @@ mod tests {
 
         let first_run = gallery_page(&urls, &page_of(&[]), &view("", 0, 20));
         assert!(
-            first_run.contains("aria-label=\"Copy the command to push a package\" hidden>"),
+            first_run.contains("aria-label=\"Copy the commands to push the package\" hidden>"),
             "{first_run}"
         );
     }

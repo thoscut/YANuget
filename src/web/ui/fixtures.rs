@@ -66,12 +66,14 @@ pub(super) fn overview_of(rows: &[(&str, i64, i64, i64)]) -> crate::database::Ad
                     versions,
                     pending,
                     flagged,
+                    ..Default::default()
                 },
             )
             .collect(),
         total: rows.len() as i64,
         pending: rows.iter().filter(|r| r.2 > 0).count() as i64,
         flagged: rows.iter().filter(|r| r.3 > 0).count() as i64,
+        disabled: 0,
     }
 }
 
@@ -80,12 +82,14 @@ pub(super) fn dashboard(
     filter: crate::database::AdminFilter,
     skip: i64,
     take: i64,
-) -> super::admin::DashboardView {
+) -> super::admin::DashboardView<'static> {
     super::admin::DashboardView {
         filter,
         skip,
         take,
         default_take: 20,
+        notice: None,
+        moves: false,
     }
 }
 

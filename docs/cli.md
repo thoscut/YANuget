@@ -12,7 +12,7 @@ Commands:
   healthcheck  Exit 0 if the local server is ready, 1 if not
   backup       Back up database, packages and TLS pair while the server runs
   restore      Restore a backup into the data directory (server stopped)
-  admin        Promote, approve, enable, disable, pin, unpin or delete a version
+  admin        Promote, approve, enable, disable, pin, unpin, relist or delete a version
   config       Work with the configuration (config check)
   feeds        Rename or remove what a feed no longer configured left behind
   help         Print help for the server or a command
@@ -50,7 +50,7 @@ names the setting.
 Once the port is bound, the server prints where it can be reached:
 
 ```text
-  YANuget 0.10.0
+  YANuget 0.11.0
 
     Gallery        https://localhost:5000/
     Service index  https://localhost:5000/v3/index.json
@@ -59,8 +59,19 @@ Once the port is bound, the server prints where it can be reached:
     Data           ./data
 ```
 
-followed by a warning if any feed accepts pushes without an API key. Logging
-goes to standard output and is controlled with `RUST_LOG`
+With `[[feeds]]` each feed has a service index line of its own, under its name
+(`/dev/v3/index.json`); there is none at the root. An `Admin` line names the
+admin area of each feed that has an admin key (`https://localhost:5000/admin`).
+With `base_url` set, the URLs start with it. A warning follows if any feed
+accepts pushes without a push key, naming the feeds when there are several.
+
+A build that is not of a release tag shows the commit it was built from after
+the version, here, in `yanuget --version` (`0.11.0+48e5910`), in
+`/health/status` and `/metrics`, and in a backup's `backup.json`, so a bug
+report says which build it is about. The web pages' footer and the user agent
+of outgoing requests give the release alone.
+
+Logging goes to standard output and is controlled with `RUST_LOG`
 ([Logging](configuration.md#logging)).
 
 On first start against an existing database, the schema is migrated to the
@@ -138,7 +149,7 @@ server to a new host with them, are described in
 
 ## `yanuget admin`
 
-Promotes, approves, enables, disables, pins, unpins or deletes a version through
+Promotes, approves, enables, disables, pins, unpins, relists or deletes a version through
 a running server's admin area, from a shell or a pipeline:
 
 ```bash
