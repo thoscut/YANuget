@@ -227,6 +227,15 @@ body {
   font-size: 0.75rem;
 }
 
+/* Keys and variable names in the first two columns (the configuration
+   reference's "TOML key" and "Env var") stay whole: broken mid-word, they
+   read wrong and cannot be copied with a double-click. Material wraps a
+   table in a scrolling box, so a narrow screen scrolls instead. */
+.md-typeset table:not([class]) td:nth-child(-n + 2) code {
+  white-space: nowrap;
+  word-break: normal;
+}
+
 .md-typeset table:not([class]) th {
   background: transparent;
   color: var(--yn-pencil);

@@ -44,6 +44,11 @@ pub mod validation;
 pub mod web;
 
 pub use error::{Error, Result};
+
+/// The version this binary reports in `--version` and the startup banner: the
+/// crate version, plus the commit (`0.10.0+48e5910`) for a build that is not
+/// of a release tag. Set by `build.rs`.
+pub const VERSION: &str = env!("YANUGET_VERSION");
 pub use version::NuGetVersion;
 
 // Package handling lives in the `yanuget-pkg` crate, shared with the tools that

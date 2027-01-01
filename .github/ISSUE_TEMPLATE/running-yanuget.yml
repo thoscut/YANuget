@@ -1,0 +1,50 @@
+name: Running YANuget? Tell us
+description: You run YANuget, try it out, or decided against it. A few lines help decide what comes next.
+body:
+  - type: markdown
+    attributes:
+      value: >
+        YANuget has no telemetry, so this is the only way the maintainer learns
+        who uses it and for what. Leave out anything you would rather not post
+        in public: host names, package names and company names are not needed.
+
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where you are
+      options:
+        - Evaluating it
+        - Running it for a team or a company
+        - Running it for myself
+        - Tried it and stopped
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`yanuget --version`"
+      placeholder: yanuget 0.10.0
+
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: >
+        Roughly: how many feeds and packages, the largest package, how it runs
+        (container, systemd, Windows, behind a proxy), and which clients use it
+        (Chocolatey, dotnet, nuget.exe, Visual Studio).
+
+  - type: textarea
+    id: missing
+    attributes:
+      label: What was missing or got in the way
+      description: >
+        What you had to work around, look up for too long, or what made you
+        stop. "Nothing" is a useful answer too.
+
+  - type: textarea
+    id: worked
+    attributes:
+      label: What worked well

@@ -89,7 +89,7 @@ async fn a_delete_that_only_unlists_says_so_and_a_refused_push_says_why() {
     );
     assert!(reason.contains("allow_overwrite = false"), "{reason}");
     assert!(
-        reason.contains("Push it as a new version, such as 11.3.0."),
+        reason.contains("Push it as a new version, such as 11.3.1 (for Chocolatey, a package fix version such as 11.3.0."),
         "{reason}"
     );
 }

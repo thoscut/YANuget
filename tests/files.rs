@@ -226,6 +226,54 @@ async fn a_blob_shared_by_two_versions_outlives_the_first() {
     assert!(!blob.exists(), "the last reference took the blob with it");
 }
 
+/// `D2-4`: removing a file from the admin page says so on the page it
+/// leads back to, with the name as uploaded.
+#[tokio::test]
+async fn detaching_a_file_from_the_admin_page_says_so() {
+    let server = spawn_with(|c| c.admin_api_key = Some(ADMIN_KEY.to_string())).await;
+    push_multipart(&server, API_KEY, build_nupkg("Detach.Pkg", "1.0.0", b"x")).await;
+    let r = put_file(
+        &server,
+        "Detach.Pkg",
+        "1.0.0",
+        "Base.wim",
+        image_bytes(4),
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), reqwest::StatusCode::CREATED);
+
+    let resp = admin_action(
+        &server,
+        "/admin/packages/detach.pkg/1.0.0/files/base.wim/delete",
+    )
+    .await;
+    assert_eq!(resp.status(), reqwest::StatusCode::SEE_OTHER);
+    let to = resp.headers()["location"].to_str().unwrap().to_string();
+    assert_eq!(
+        to,
+        "/admin/packages/detach.pkg?done=detach&v=1.0.0&file=Base.wim#done"
+    );
+    let page = server
+        .client
+        .get(server.url(&to))
+        .basic_auth("admin", Some(ADMIN_KEY))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        page.contains(">Deleted the file Base.wim from Detach.Pkg 1.0.0.</p>"),
+        "{page}"
+    );
+    assert!(
+        page.contains("<title>Deleted Base.wim \u{2014} Admin"),
+        "{page}"
+    );
+}
+
 #[tokio::test]
 async fn a_resumable_upload_continues_where_it_stopped() {
     let server = spawn().await;

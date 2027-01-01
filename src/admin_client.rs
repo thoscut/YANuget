@@ -6,8 +6,9 @@
 //! key, confirms the version's package is in the feed and carries the CSRF
 //! token every admin POST needs (see `docs/api.md`, *CSRF*), then the POST
 //! itself with that token in `X-CSRF-Token`. The server answers a successful
-//! action with `303 See Other`; anything else carries a JSON `error` message,
-//! which is shown as is.
+//! action with `303 See Other`, whose `Location` says what it did (`?done=`,
+//! and `same=1` when the version already was in that state); anything else
+//! carries a JSON `error` message, which is shown as is.
 
 use std::time::Duration;
 
@@ -24,6 +25,8 @@ pub enum Action {
     Disable,
     Pin,
     Unpin,
+    /// List an unlisted version again (a client's `nuget delete` unlists).
+    Relist,
     Delete,
 }
 
@@ -37,6 +40,7 @@ impl Action {
             Self::Disable => "disable",
             Self::Pin => "pin",
             Self::Unpin => "unpin",
+            Self::Relist => "relist",
             Self::Delete => "delete",
         }
     }
@@ -49,6 +53,7 @@ impl Action {
             Self::Disable => "disabled",
             Self::Pin => "pinned",
             Self::Unpin => "unpinned",
+            Self::Relist => "listed",
             Self::Delete => "deleted",
         }
     }
@@ -61,6 +66,10 @@ pub struct AdminClient {
     /// or `https://host` for a single implicit feed).
     feed_url: String,
     key: String,
+    /// The feed's name, for the confirmation line, when it is worth saying.
+    feed: Option<String>,
+    /// Where the key came from, for the message when it is refused.
+    key_origin: Option<String>,
 }
 
 impl std::fmt::Debug for AdminClient {
@@ -101,6 +110,8 @@ impl AdminClient {
             .redirect(redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(120))
+            // The release alone, not `crate::VERSION`: a commit in the
+            // user agent tells every proxy and log on the way the exact build.
             .user_agent(concat!("yanuget-admin/", env!("CARGO_PKG_VERSION")));
         match certs {
             CertPolicy::System => {}
@@ -124,7 +135,27 @@ impl AdminClient {
             http: builder.build()?,
             feed_url: feed_url.trim_end_matches('/').to_string(),
             key: key.to_string(),
+            feed: None,
+            key_origin: None,
         })
+    }
+
+    /// Say where the key came from ("--admin-key-file wk") when the server
+    /// refuses it: the place to correct is that one, not the server's
+    /// configuration, and every further try counts toward a lockout.
+    #[must_use]
+    pub fn key_from(mut self, origin: &str) -> Self {
+        self.key_origin = Some(origin.to_string());
+        self
+    }
+
+    /// Name the feed in the line [`Self::run`] returns ("approved A 1.0.0
+    /// in feed stable"): with several feeds, which one was meant is the
+    /// thing most likely to be wrong.
+    #[must_use]
+    pub fn naming_feed(mut self, feed: &str) -> Self {
+        self.feed = Some(feed.to_string());
+        self
     }
 
     /// Apply `action` to `id` `version` and say, in one line, what happened.
@@ -167,7 +198,13 @@ impl AdminClient {
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default();
-        Ok(describe(action, id, version, location))
+        Ok(describe(
+            action,
+            id,
+            version,
+            location,
+            self.feed.as_deref(),
+        ))
     }
 
     /// Fetch the package's admin page and the CSRF token it carries.
@@ -188,10 +225,7 @@ impl AdminClient {
             })?;
         match resp.status() {
             s if s.is_success() => {}
-            StatusCode::UNAUTHORIZED => bail!(
-                "the admin key was refused by {} (check the feed's admin_api_key)",
-                crate::mirror::redact_url(&self.feed_url)
-            ),
+            StatusCode::UNAUTHORIZED => bail!("{}", self.refused()),
             StatusCode::NOT_FOUND => {
                 // The package page is missing both when the package is not
                 // in this feed and when the feed has no admin area at all;
@@ -203,6 +237,15 @@ impl AdminClient {
                     .send()
                     .await?;
                 if dashboard.status() == StatusCode::NOT_FOUND {
+                    // `D2-9`: at a server whose feeds all have their own
+                    // address, the root has no admin area because it is no
+                    // feed; the feed was not named, not misconfigured.
+                    if let Some(feeds) = self.feeds_at_root().await {
+                        bail!(
+                            "{} hosts several feeds{feeds}; pick one with --feed",
+                            crate::mirror::redact_url(&self.feed_url)
+                        );
+                    }
                     bail!(
                         "{} has no admin area: the feed does not exist there, or it has \
                          no admin_api_key",
@@ -218,6 +261,53 @@ impl AdminClient {
         }
         let page = resp.text().await?;
         extract_csrf(&page).context("the admin page carries no CSRF token")
+    }
+}
+
+impl AdminClient {
+    /// Why the server answered `401`: which key it refused, where that key
+    /// came from, and that trying again with it leads to a lockout.
+    fn refused(&self) -> String {
+        let key = match &self.key_origin {
+            Some(origin) => format!("the admin key from {origin}"),
+            None => "the admin key".to_string(),
+        };
+        format!(
+            "{key} was refused by {}; each wrong key counts toward \
+             rate_limit.max_failed_auth, after which this address is locked out until \
+             the window ends",
+            crate::mirror::redact_url(&self.feed_url)
+        )
+    }
+
+    /// The feeds a server with no root feed names, as " (a, b)" (empty when
+    /// it names none), or `None` when the URL is not such a server's root.
+    /// Its `/v3/index.json` answers `404` with `this server has no root feed;
+    /// use /a/v3/index.json or /b/v3/index.json`, listing only the feeds
+    /// anyone may read.
+    async fn feeds_at_root(&self) -> Option<String> {
+        let resp = self
+            .http
+            .get(format!("{}/v3/index.json", self.feed_url))
+            .send()
+            .await
+            .ok()?;
+        if resp.status() != StatusCode::NOT_FOUND {
+            return None;
+        }
+        let body: serde_json::Value = resp.json().await.ok()?;
+        let hint = body.get("error")?.as_str()?;
+        let rest = hint.strip_prefix("this server has no root feed")?;
+        let names: Vec<&str> = rest
+            .split([' ', ','])
+            .filter_map(|w| w.strip_suffix("/v3/index.json")?.strip_prefix('/'))
+            .filter(|n| !n.is_empty() && !n.contains('/') && !n.contains('<'))
+            .collect();
+        Some(if names.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", names.join(", "))
+        })
     }
 }
 
@@ -246,10 +336,12 @@ async fn failure(resp: reqwest::Response) -> String {
                 text.chars().take(200).collect()
             }
         });
-    if message.is_empty() {
-        status.to_string()
-    } else {
-        format!("{status}: {message}")
+    // A refused request says why in a sentence of its own: "400 Bad
+    // Request: invalid request:" in front of it was noise (`D3-9`).
+    match message.strip_prefix("invalid request: ") {
+        _ if message.is_empty() => status.to_string(),
+        Some(why) if status == StatusCode::BAD_REQUEST => why.to_string(),
+        _ => format!("{status}: {message}"),
     }
 }
 
@@ -270,9 +362,14 @@ fn extract_csrf(page: &str) -> Option<String> {
 
 /// One line on what the action did. After a promotion the server's redirect
 /// says how the version arrived in the target feed (added, pending there, or
-/// already there); a server that does not say so gets the plain line.
-fn describe(action: Action, id: &str, version: &str, location: &str) -> String {
+/// already there); after another action, whether the version already was in
+/// that state (`same=1`), which is then said rather than a change claimed. A
+/// server that says neither gets the plain line.
+fn describe(action: Action, id: &str, version: &str, location: &str, feed: Option<&str>) -> String {
     let query = location.split_once('?').map_or("", |(_, q)| q);
+    // The server ends its report URLs in `#done`, which is no part of the
+    // last field's value.
+    let query = query.split_once('#').map_or(query, |(q, _)| q);
     let field = |name: &str| {
         query
             .split('&')
@@ -299,7 +396,31 @@ fn describe(action: Action, id: &str, version: &str, location: &str) -> String {
             return format!("promoted {id} {version} to {target}");
         }
     }
-    format!("{} {id} {version}", action.past_tense())
+    let place = feed.map(|f| format!(" in feed {f}")).unwrap_or_default();
+    // `P2-7`: "already approved" in a feed that approves nothing reads as if
+    // someone had; most likely another feed was meant.
+    if action == Action::Approve && field("gate").as_deref() == Some("none") {
+        let which = feed.map_or_else(|| "this feed".to_string(), |f| format!("feed {f}"));
+        let meant = field("gated")
+            .filter(|g| {
+                !g.is_empty()
+                    && g.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            })
+            .map(|g| format!(". Did you mean --feed {g}?"))
+            .unwrap_or_default();
+        return format!(
+            "{which} does not require approval, so {id} {version} needs none there; \
+             nothing changed{meant}"
+        );
+    }
+    if field("done").as_deref() == Some(action.route()) && field("same").is_some() {
+        return format!(
+            "{id} {version} was already {}{place}; nothing changed",
+            action.past_tense()
+        );
+    }
+    format!("{} {id} {version}{place}", action.past_tense())
 }
 
 #[cfg(test)]
@@ -335,7 +456,8 @@ mod tests {
                 Action::Promote,
                 "A",
                 "1.0.0",
-                &format!("{base}&added=0&pending=1&present=0")
+                &format!("{base}&added=0&pending=1&present=0"),
+                None
             ),
             "promoted A 1.0.0 to stable; it is pending there until approved \
              (yanuget admin --feed stable approve A 1.0.0)"
@@ -345,7 +467,8 @@ mod tests {
                 Action::Promote,
                 "A",
                 "1.0.0",
-                &format!("{base}&added=0&pending=0&present=1")
+                &format!("{base}&added=0&pending=0&present=1"),
+                None
             ),
             "stable already holds A 1.0.0; nothing changed there"
         );
@@ -354,18 +477,96 @@ mod tests {
                 Action::Promote,
                 "A",
                 "1.0.0",
-                &format!("{base}&added=1&pending=0&present=0")
+                &format!("{base}&added=1&pending=0&present=0"),
+                None
             ),
             "promoted A 1.0.0 to stable"
         );
         // A server that only redirects back to the page.
         assert_eq!(
-            describe(Action::Promote, "A", "1.0.0", "/dev/admin/packages/a"),
+            describe(Action::Promote, "A", "1.0.0", "/dev/admin/packages/a", None),
             "promoted A 1.0.0"
         );
         assert_eq!(
-            describe(Action::Approve, "A", "1.0.0", "/stable/admin/packages/a"),
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                "/stable/admin/packages/a",
+                None
+            ),
             "approved A 1.0.0"
+        );
+    }
+
+    /// `P1-10`: an action that changed nothing says so, and the line names
+    /// the feed when the client was told which one it is.
+    #[test]
+    fn an_action_that_changed_nothing_says_so() {
+        let page = "/stable/admin/packages/a";
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=approve&v=1.0.0"),
+                Some("stable")
+            ),
+            "approved A 1.0.0 in feed stable"
+        );
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=approve&v=1.0.0&same=1"),
+                Some("stable")
+            ),
+            "A 1.0.0 was already approved in feed stable; nothing changed"
+        );
+        // `P2-7`: approving in a feed without approvals is said to be that,
+        // with the feed that has them.
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                "/dev/admin/packages/a?done=approve&v=1.0.0&same=1&gate=none&gated=stable#done",
+                Some("dev")
+            ),
+            "feed dev does not require approval, so A 1.0.0 needs none there; nothing \
+             changed. Did you mean --feed stable?"
+        );
+        assert_eq!(
+            describe(
+                Action::Approve,
+                "A",
+                "1.0.0",
+                "/admin/packages/a?done=approve&v=1.0.0&same=1&gate=none",
+                None
+            ),
+            "this feed does not require approval, so A 1.0.0 needs none there; nothing \
+             changed"
+        );
+        assert_eq!(
+            describe(
+                Action::Pin,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=pin&v=1.0.0&same=1"),
+                None
+            ),
+            "A 1.0.0 was already pinned; nothing changed"
+        );
+        assert_eq!(
+            describe(
+                Action::Relist,
+                "A",
+                "1.0.0",
+                &format!("{page}?done=relist&v=1.0.0"),
+                None
+            ),
+            "listed A 1.0.0"
         );
     }
 }

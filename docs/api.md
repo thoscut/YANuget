@@ -51,7 +51,7 @@ indexed. Responses:
 | --- | --- |
 | `201 Created` | Package indexed. |
 | `400 Bad Request` | Malformed package / nuspec / id / version. |
-| `401 Unauthorized` | Missing or wrong API key. |
+| `401 Unauthorized` | Missing or wrong push key. |
 | `403 Forbidden` | Rejected by the feed's `license_policy` (`action = "block"`). |
 | `409 Conflict` | Version already exists in this feed (unless `allow_overwrite`), or different content is already stored under this id and version (see below). |
 | `413 Payload Too Large` | Exceeds `max_package_size_bytes`. |
@@ -111,7 +111,7 @@ POST   /api/v2/package/{id}/{version}     # relist
 `DELETE` returns `204 No Content`. By default it **unlists** (hides from search,
 still restorable by exact version) — the same semantics as the NuGet client's
 `delete`. With `hard_delete_enabled = true` it removes the package and files.
-`POST` relists, returning `200 OK`. Both require the API key.
+`POST` relists, returning `200 OK`. Both require the push key.
 
 An unlisting `DELETE` says so in an `X-NuGet-Warning` header, which NuGet
 clients print as a warning: the version is still there and downloadable, and
@@ -516,7 +516,7 @@ links, readme, symbol availability, and the install command for Chocolatey /
 and most-recently-published lists. `/settings` summarises the feed's policy
 (auth mode incl. download auth, size/overwrite/delete behaviour, approval &
 promotion ring, upstream mirror, license policy, symbol server, retention) and
-never exposes the API key or storage paths. All of these honour the feed's
+never exposes a key or storage paths. All of these honour the feed's
 `read_api_key` when one is set.
 
 `/packages/{id}/{version}/icon` serves the icon embedded in the package. Those
@@ -545,7 +545,7 @@ username, the admin key as the password). Lets an operator moderate versions
 from the browser.
 
 ```
-GET  /admin[?filter=pending|flagged]               # dashboard, pending first, paged
+GET  /admin[?filter=pending|flagged|disabled]      # dashboard, pending first, paged
 GET  /admin/packages/{id}                          # versions + actions
 POST /admin/packages/{id}                          # one action on several versions
 POST /admin/packages/{id}/{version}/disable        # withhold a version
@@ -555,6 +555,7 @@ POST /admin/packages/{id}/{version}/approve        # clear the pending gate
 POST /admin/packages/{id}/{version}/promote        # add to the next ring
 POST /admin/packages/{id}/{version}/pin            # keep it from retention
 POST /admin/packages/{id}/{version}/unpin          # let retention decide again
+POST /admin/packages/{id}/{version}/relist         # list an unlisted version again
 POST /admin/packages/{id}/{version}/files/{name}/delete  # detach a file
 GET  /admin/retention                              # rules, last run, next cleanup's plan
 POST /admin/retention/run                          # delete exactly the plan shown
@@ -572,9 +573,13 @@ it, the shared payload, sidecars and indexed symbols are hard-deleted too.
 `approve` clears the pending gate on a version in a `requires_approval` feed.
 `promote` adds the version to the feed named by this feed's `promotes_to`
 (landing pending if that ring also gates) — the release-ring step; it requires
-the version to be a member of the current feed. The POST actions return
-`303 See Other` back to the package page; without credentials they return `401`
-with a `WWW-Authenticate: Basic` challenge.
+the version to be a member of the current feed. `relist` undoes a client's
+unlist, like the push key's `POST /api/v2/package/{id}/{version}`. The POST
+actions return `303 See Other` back to the package page (to the dashboard
+after a delete of the last version); without credentials they return `401`
+with a `WWW-Authenticate: Basic` challenge. The `Location` of a one-version
+action names it, `?done={action}&v={version}`, with `&same=1` when the version
+already was in that state and nothing changed; the page then says which.
 
 After a `promote`, `copy` or `move` the package page says what happened in the
 target: added, added but **pending** there (with a link to the target's admin
@@ -676,7 +681,7 @@ states are always current.
 ```json
 {
   "status": "degraded",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "uptime_seconds": 86400,
   "database": "ok",
   "feeds": [
@@ -761,7 +766,8 @@ Errors return the appropriate status with a JSON body `{ "error": "<message>" }`
 are also sent as the HTTP/1 reason phrase — the part of a failed request that
 NuGet and Chocolatey print, e.g. `409 (Contoso.Utils 1.0.0 already exists in
 this feed, and overwriting is off (allow_overwrite = false). Push it as a new
-version, such as 1.0.0.20260930. Or delete it for good first.)`. `5xx`
+version, such as 1.0.1 (for Chocolatey, a package fix version such as
+1.0.0.20260930).)`. `5xx`
 responses return a generic `internal server error`: the underlying I/O,
 SQL or upstream detail would otherwise disclose filesystem paths, queries and
 upstream URLs, so it goes to the server log only.

@@ -117,6 +117,45 @@ async fn admin_acts_on_the_local_server_by_the_name_it_serves() {
         text(&approve)
     );
     assert!(served(port, "gated").await, "approved, yet not served");
+    // `P1-10`: approving it again changes nothing, and says so, naming the
+    // feed.
+    let again = yanuget_command()
+        .arg("--config")
+        .arg(&config)
+        .args(["admin", "--feed", "gated", "approve", "Cli.Pkg", "1.0.0"])
+        .output()
+        .await
+        .unwrap();
+    assert!(again.status.success(), "{}", text(&again));
+    assert!(
+        text(&again).contains("Cli.Pkg 1.0.0 was already approved in feed gated"),
+        "{}",
+        text(&again)
+    );
+
+    // `D1-4`: a client's delete unlists; `admin relist` lists it again.
+    let unlist = client(port)
+        .delete(format!(
+            "http://nuget.test:{port}/gated/api/v2/package/Cli.Pkg/1.0.0"
+        ))
+        .header("X-NuGet-ApiKey", API_KEY)
+        .send()
+        .await
+        .unwrap();
+    assert!(unlist.status().is_success(), "{}", unlist.status());
+    let relist = yanuget_command()
+        .arg("--config")
+        .arg(&config)
+        .args(["admin", "--feed", "gated", "relist", "Cli.Pkg", "1.0.0"])
+        .output()
+        .await
+        .unwrap();
+    assert!(relist.status.success(), "{}", text(&relist));
+    assert!(
+        text(&relist).contains("listed Cli.Pkg 1.0.0 in feed gated"),
+        "{}",
+        text(&relist)
+    );
 
     // Two feeds, and none named: the command does not guess.
     let unnamed = yanuget_command()
@@ -145,6 +184,49 @@ async fn admin_acts_on_the_local_server_by_the_name_it_serves() {
     };
     let wrong = disable("not-the-key").output().await.unwrap();
     assert!(!wrong.status.success(), "{}", text(&wrong));
+    // `P2-8`: the message names where the refused key came from, and that
+    // trying on leads to a lockout.
+    assert!(
+        text(&wrong).contains("the admin key from YANUGET_ADMIN_KEY was refused"),
+        "{}",
+        text(&wrong)
+    );
+    assert!(text(&wrong).contains("max_failed_auth"), "{}", text(&wrong));
+    // `P3-9`: a key from the configuration is named with its file, and as
+    // the feed's own or the global one.
+    for (settings, origin) in [
+        (
+            "allowed_hosts = ['nuget.test']\n[[feeds]]\nname = 'gated'\nadmin_api_key = 'not-the-key'\n".to_string(),
+            "admin_api_key of [[feeds]] gated in ",
+        ),
+        (
+            "allowed_hosts = ['nuget.test']\nadmin_api_key = 'not-the-key'\n[[feeds]]\nname = 'gated'\n".to_string(),
+            "admin_api_key in ",
+        ),
+    ] {
+        let wrong_config = data.path().join("wrong.toml");
+        std::fs::write(
+            &wrong_config,
+            common::binary::config_toml(data.path(), port, &settings),
+        )
+        .unwrap();
+        let out = yanuget_command()
+            .arg("--config")
+            .arg(&wrong_config)
+            .args(["admin", "--feed", "gated", "disable", "Cli.Pkg", "1.0.0"])
+            .output()
+            .await
+            .unwrap();
+        assert!(!out.status.success(), "{}", text(&out));
+        let said = text(&out);
+        let expected = format!("the admin key from {origin}{}", wrong_config.display());
+        assert!(said.contains(&expected), "{said}");
+        assert_eq!(
+            said.contains("(global, used by feed gated) was refused"),
+            origin == "admin_api_key in ",
+            "{said}"
+        );
+    }
     assert!(served(port, "gated").await);
     let disabled = disable(ADMIN_KEY).output().await.unwrap();
     assert!(disabled.status.success(), "{}", text(&disabled));
@@ -182,7 +264,7 @@ async fn backup_copies_a_running_servers_store_and_says_what_it_did() {
     let first = backup().output().await.unwrap();
     assert!(first.status.success(), "{}", text(&first));
     let said = String::from_utf8_lossy(&first.stdout).into_owned();
-    assert!(said.starts_with("Backed up 1 package versions, "), "{said}");
+    assert!(said.starts_with("Backed up 1 package version, "), "{said}");
     assert!(
         said.contains(&format!("to {}", dest.path().display())),
         "{said}"
@@ -196,4 +278,62 @@ async fn backup_copies_a_running_servers_store_and_says_what_it_did() {
     let said = String::from_utf8_lossy(&second.stdout).into_owned();
     assert!(said.contains(": 0 copied ("), "{said}");
     assert!(said.trim_end().ends_with("0 removed."), "{said}");
+}
+
+/// `P3-2`: a configuration that does not load stops the check at its first
+/// error, and the check says so rather than counting one error; the error
+/// is not called a "configuration error" twice.
+#[tokio::test]
+async fn config_check_says_it_stops_at_the_first_error() {
+    let data = tempfile::tempdir().unwrap();
+    let config = cli_config(
+        data.path(),
+        5000,
+        "[retention]\nmax_age_days = 0\n\n[[feeds]]\nname = 'x'\nread_api_key = ' '\n",
+    );
+    let out = yanuget_command()
+        .arg("--config")
+        .arg(&config)
+        .args(["config", "check"])
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.contains("the check stops at the first error"),
+        "{said}"
+    );
+    assert!(said.contains("configuration ok"), "{said}");
+    assert!(!said.contains("has 1 error"), "{said}");
+    assert!(!said.contains("error: configuration error:"), "{said}");
+    assert_eq!(
+        said.matches("\nerror: ").count() + usize::from(said.starts_with("error: ")),
+        1,
+        "{said}"
+    );
+}
+
+/// `P3-12`: the refusal to delete without `--yes` names what it would
+/// delete.
+#[tokio::test]
+async fn delete_without_yes_names_the_version() {
+    let out = yanuget_command()
+        .args([
+            "admin",
+            "--url",
+            "http://127.0.0.1:9",
+            "delete",
+            "Contoso.Four",
+            "1.0.0.5",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(!out.status.success(), "{}", text(&out));
+    assert!(
+        text(&out).contains("deleting Contoso.Four 1.0.0.5 cannot be undone; add --yes"),
+        "{}",
+        text(&out)
+    );
 }
